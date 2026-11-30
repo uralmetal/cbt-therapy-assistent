@@ -1,0 +1,126 @@
+import re
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field, StringConstraints
+
+SmerField = Literal["С", "М", "Э", "Р"]
+FIELDS = ("С", "М", "Э", "Р")
+QUESTIONS = {
+    "С": "Что произошло или что стало триггером?",
+    "М": "Какая мысль или образ возникли?",
+    "Э": "Какую эмоцию вы заметили?",
+    "Р": "Что вы ощутили в теле или сделали?",
+}
+MAX_FIELD = 650
+
+_LABEL = re.compile(r"(?<!\w)([СМЭР])\s*:\s*", re.IGNORECASE)
+START = re.compile(
+    r"^(?:(?:я\s+)?хочу\s+)?(?:"
+    r"начать\s+(?:(?:новую|другую)\s+)?запись|"
+    r"новая\s+запись|новый\s+эпизод|"
+    r"давайте\s+запишем\s+эпизод|вести\s+запись"
+    r")(?:\s+в свободном формате)?(?=$|[\s.!:,])",
+    re.IGNORECASE,
+)
+
+
+class Draft(BaseModel):
+    episode: str
+    version: int = 0
+    fields: dict[SmerField, list[str]] = Field(default_factory=dict)
+    skipped: set[SmerField] = Field(default_factory=set)
+    conflicts: dict[SmerField, str] = Field(default_factory=dict)
+    review: bool = False
+    edit_field: SmerField | None = None
+
+    @property
+    def next_field(self) -> SmerField | None:
+        return next(
+            (field for field in FIELDS if field not in self.fields and field not in self.skipped),
+            None,
+        )
+
+    def put(self, field: SmerField, values: list[str]) -> bool:
+        values = list(dict.fromkeys(values))
+        if sum(len(value.encode("utf-16-le")) // 2 for value in values) + len(values) > MAX_FIELD:
+            return False
+        if self.fields.get(field, []) != values or (values and field in self.skipped):
+            self.version += 1
+            self.skipped.discard(field)
+            if values:
+                self.fields[field] = values
+            else:
+                self.fields.pop(field, None)
+        self.conflicts.pop(field, None)
+        return True
+
+    def skip(self, field: SmerField) -> None:
+        if field != "С" and field not in self.fields and field not in self.skipped:
+            self.skipped.add(field)
+            self.version += 1
+
+    def snapshot(self) -> str:
+        return "\n".join(
+            f"{field}: {' • '.join(self.fields.get(field, [])) or 'пропуск'}" for field in FIELDS
+        )
+
+
+class Span(BaseModel, extra="forbid", strict=True):
+    field: SmerField
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    quote: Annotated[str, StringConstraints(min_length=1, max_length=MAX_FIELD)]
+
+
+class Extraction(BaseModel, extra="forbid", strict=True):
+    verdict: Literal["clear", "ambiguous", "other_episode"]
+    spans: list[Span] = Field(max_length=8)
+
+
+def checked_spans(result: Extraction, source: str, expected: SmerField) -> list[str]:
+    """Accept exact, disjoint excerpts of the current user message and requested field."""
+    if result.verdict != "clear":
+        if result.spans:
+            raise ValueError("unexpected spans")
+        return []
+    previous_end = 0
+    values = []
+    for span in result.spans:
+        if (
+            span.field != expected
+            or not previous_end <= span.start < span.end <= len(source)
+            or source[span.start : span.end] != span.quote
+            or not span.quote.strip()
+        ):
+            raise ValueError("unverified span")
+        previous_end = span.end
+        values.append(span.quote)
+    if not values:
+        raise ValueError("empty extraction")
+    return values
+
+
+def labeled_fields(text: str) -> dict[SmerField, str] | None:
+    labels = list(_LABEL.finditer(text))
+    if not labels or text[: labels[0].start()].strip():
+        return None
+    result = {}
+    for index, label in enumerate(labels):
+        field = label[1].upper()
+        end = labels[index + 1].start() if index + 1 < len(labels) else len(text)
+        value = text[label.end() : end].strip()
+        if field in result or not value or len(value) >= MAX_FIELD:
+            raise ValueError("ambiguous labeled card")
+        result[field] = value
+    return result
+
+
+def apply_labeled(draft: Draft, fields: dict[SmerField, str]) -> bool:
+    if draft.fields.get("С") and "С" in fields and [fields["С"]] != draft.fields["С"]:
+        return False
+    for field, value in fields.items():
+        if field not in draft.fields:
+            draft.put(field, [value])
+        elif draft.fields[field] != [value]:
+            draft.conflicts[field] = value
+    return True

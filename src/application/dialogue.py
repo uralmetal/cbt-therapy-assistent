@@ -1,0 +1,144 @@
+import re
+
+from src.domain.dialogue import FIELDS, QUESTIONS, START, Draft, apply_labeled, labeled_fields
+
+SAVE_WORDS = {"да", "сохрани", "сохранить", "сохрани запись", "подтверждаю", "пока не сохраняй"}
+EDIT = re.compile(
+    r"^(заменить|добавить|удалить)\s+([СМЭР])(?:\s*:\s*(.+))?$", re.IGNORECASE | re.DOTALL
+)
+
+
+def route_text(state, text, new_episode):
+    command = text.casefold().strip(".!? ")
+    draft = state.draft
+    start = START.match(text)
+    if command in {"/start", "/status", "/help"}:
+        return None, None
+    if start:
+        if draft:
+            return "Сначала сохраните или отмените текущую запись.", None
+        state.draft = draft = Draft(episode=new_episode)
+        text = text[start.end() :].lstrip(" .,:—")
+        if not text:
+            return None, None
+    if not draft:
+        return "Начните запись кнопкой или фразой «Начать запись».", None
+    if command in {"итог", "показать карточку", "закончить запись"} | SAVE_WORDS:
+        draft.review = True
+        draft.edit_field = None
+        if command in SAVE_WORDS:
+            return "Для сохранения нажмите кнопку на новом показе карточки.", None
+        return None, None
+    if command in {"отмена", "отменить запись", "отмени запись"}:
+        return None, "cancel"
+    if command == "пропустить":
+        if draft.next_field == "С":
+            return "Для сохранения нужно указать ситуацию или триггер.", None
+        if draft.next_field:
+            draft.skip(draft.next_field)
+        return None, None
+    match = EDIT.fullmatch(text)
+    if match:
+        operation, field, value = match[1].casefold(), match[2].upper(), match[3]
+        values = draft.fields.get(field, [])
+        if operation == "удалить":
+            if value is None:
+                values = []
+            elif value not in values:
+                return "Укажите точный текст фрагмента для удаления.", None
+            else:
+                values = [current for current in values if current != value]
+        elif not value:
+            return "После двоеточия укажите новый текст.", None
+        elif operation == "добавить":
+            values = [*values, value]
+        else:
+            values = [value]
+        if not draft.put(field, values):
+            return "Сократите текст этого поля.", None
+        draft.review = True
+        draft.edit_field = None
+        return None, None
+    try:
+        fields = labeled_fields(text)
+    except ValueError:
+        return "Уточните разметку. Укажите каждое поле один раз.", None
+    if fields is not None:
+        if not apply_labeled(draft, fields):
+            return (
+                "Уточните, относится ли ситуация к текущему эпизоду, или выберите правку С.",
+                None,
+            )
+        return None, None
+    field = draft.edit_field or draft.next_field
+    if (draft.review and not draft.edit_field) or field is None:
+        return "Выберите поле для правки или передайте размеченные поля.", None
+    return None, field
+
+
+def reply_for(state, notice=None, mode=None):
+    if state.saving:
+        text = (
+            "Результат сохранения неизвестен."
+            if state.saving.uncertain
+            else "Результат сохранения уточняется."
+        )
+        return text, [("Проверить запись", "status")]
+    draft = state.draft
+    if not draft:
+        text = notice or {
+            "saved": "Запись сохранена.",
+            "cancelled": "Черновик отменён.",
+        }.get(
+            state.last_result,
+            "Учебный дневник СМЭР. Используйте согласованные вымышленные реплики.",
+        )
+        if state.ordinary_input:
+            return text, [
+                ("Повторить обработку", "continue"),
+                ("Отказаться от реплики", "discard"),
+            ]
+        return text, [("Новая запись", "new"), ("Статус", "status")]
+    if mode == "cancel":
+        return (
+            "Отменить текущий черновик?\n\n" + draft.snapshot(),
+            [("Подтвердить отмену", "cancel_yes"), ("Вернуться", "view")],
+        )
+    actions = [("Отменить запись", "cancel"), ("Показать карточку", "view")]
+    if state.ordinary_input:
+        actions += [("Повторить обработку", "continue"), ("Отказаться от реплики", "discard")]
+    if draft.edit_field:
+        if state.ordinary_input:
+            actions.append(("Внести принятую реплику в это поле", "use_input"))
+        return (
+            "\n\n".join(filter(None, [notice, f"Введите новое значение поля {draft.edit_field}."])),
+            actions + [("Вернуться к карточке", "view")],
+        )
+    if draft.review or draft.next_field is None or draft.conflicts:
+        draft.review = True
+        text = [notice, draft.snapshot()]
+        if draft.conflicts:
+            text.append(
+                "Предложенные изменения\n"
+                + "\n".join(
+                    f"{key}: {value[:120]}{'…' if len(value) > 120 else ''}"
+                    for key, value in draft.conflicts.items()
+                )
+            )
+            for field in draft.conflicts:
+                actions.extend(
+                    [
+                        (f"Принять {field}", f"accept_{FIELDS.index(field)}"),
+                        (f"Оставить {field}", f"keep_{FIELDS.index(field)}"),
+                    ]
+                )
+        actions += [(f"Правка {field}", f"edit_{FIELDS.index(field)}") for field in FIELDS]
+        if draft.fields.get("С") and not state.ordinary_input and not draft.conflicts:
+            actions.insert(0, ("Сохранить", "save"))
+        if not draft.fields.get("С"):
+            text.append(QUESTIONS["С"])
+        return "\n\n".join(filter(None, text)), actions
+    field = draft.next_field
+    if field != "С":
+        actions.append(("Пропустить", "skip"))
+    return "\n\n".join(filter(None, [notice, QUESTIONS[field]])), actions

@@ -1,0 +1,415 @@
+import time
+from dataclasses import dataclass
+from secrets import token_urlsafe
+from uuid import uuid4
+
+from src.application.dialogue import reply_for, route_text
+from src.application.ports import Chat, Model, ProviderUnavailable, StorageUnavailable, Store
+from src.domain.dialogue import FIELDS, QUESTIONS, Draft, checked_spans
+from src.domain.events import Event
+from src.domain.state import Claim, IncomingText, Presentation, SaveIntent
+
+HELP = (
+    "Заполнение СМЭР приостановлено. При непосредственной угрозе обратитесь в местную "
+    "экстренную службу. Если это безопасно, попросите человека рядом помочь. "
+    "Этот учебный чат не является экстренной службой."
+)
+MAX_PENDING = 8
+LEASE_SECONDS = 30
+
+
+@dataclass(frozen=True)
+class Output:
+    text: str
+    token: str
+    actions: list[tuple[str, str]]
+
+
+class Diary:
+    def __init__(
+        self, store: Store, model: Model, chat: Chat, admit, fingerprint_key, clock=time.time
+    ):
+        self.store = store
+        self.model = model
+        self.chat = chat
+        self.admit = admit
+        self.fingerprint_key = fingerprint_key
+        self.clock = clock
+
+    async def handle(self, event: Event) -> None:
+        user = event.subject
+        run_input = None
+        save = None
+        show = True
+        explicit_retry = False
+        status_requested = False
+        notice = mode = None
+        digest = event.digest(self.fingerprint_key)
+        async with self.store.transaction(user) as tx:
+            state = tx.state
+            fresh, conflict = await tx.register(event.update_id, digest)
+            self._expire(state)
+            if not fresh:
+                if event.text is None:
+                    return
+                show = state.safety != "clear"
+            elif event.text is not None and not state.halted:
+                state.generation += 1
+                state.presentation = None
+                state.ordinary_claim = None
+                if (
+                    not event.supported
+                    or not self.admit(event.text)
+                    or len(state.pending) >= MAX_PENDING
+                ):
+                    state.denied = True
+                else:
+                    status_requested = event.text == "/status"
+                    only = (
+                        status_requested
+                        or state.safety != "clear"
+                        or state.saving is not None
+                        or state.ordinary_input is not None
+                        or conflict
+                    )
+                    key = digest
+                    state.pending[key] = IncomingText(
+                        input_id=key,
+                        text=event.text,
+                        safety_only=only,
+                        safety="queued",
+                        epoch=state.generation,
+                        episode=state.draft.episode if state.draft else None,
+                    )
+                    if not only:
+                        state.ordinary_input = key
+                        run_input = key
+            elif event.callback and conflict:
+                state.generation += 1
+                state.presentation = None
+                state.ordinary_claim = None
+                state.denied = True
+            elif event.callback:
+                action = self._action(state, event)
+                if action == "retry_safety" and state.safety == "unknown":
+                    for item in state.pending.values():
+                        if item.safety == "unknown":
+                            item.safety = "queued"
+                elif action == "status":
+                    self._reconcile(state)
+                elif state.safety == "clear" and not state.saving:
+                    notice, mode, run_input, save = self._callback(state, action)
+                    explicit_retry = action == "continue"
+            elif event.text is None:
+                notice = "В учебном режиме доступен текстовый ввод."
+        await self._run_safety(user)
+        if status_requested:
+            async with self.store.transaction(user) as tx:
+                if tx.state.safety == "clear":
+                    self._reconcile(tx.state)
+        if run_input:
+            notice, mode = await self._apply_text(user, run_input, notice, mode, explicit_retry)
+        if save:
+            try:
+                await self._commit_save(user, save)
+            except StorageUnavailable:
+                try:
+                    async with self.store.transaction(user) as tx:
+                        if tx.state.saving == save:
+                            tx.state.saving.uncertain = True
+                except StorageUnavailable:
+                    pass
+                await self.chat.send(
+                    user,
+                    "Результат сохранения неизвестен. Выберите «Проверить запись».",
+                    [("Проверить запись", "status")],
+                )
+                return
+        if show:
+            await self._show(user, notice, mode)
+
+    def _expire(self, state):
+        now = self.clock()
+        if state.safety_claim and state.safety_claim.deadline <= now:
+            state.pending[state.safety_input].safety = "unknown"
+            state.safety_claim = state.safety_input = None
+        if state.ordinary_claim and state.ordinary_claim.deadline <= now:
+            state.ordinary_claim = None
+
+    def _reconcile(self, state):
+        # Under the same subject lock as commit, existing intent proves no atomic Save occurred.
+        if state.saving:
+            state.saving = None
+            state.last_result = "save_failed"
+            state.presentation = None
+
+    def _action(self, state, event):
+        if event.callback in {"status", "help"}:
+            return event.callback
+        token, _, action = event.callback.partition(":")
+        shown = state.presentation
+        draft = state.draft
+        if (
+            not shown
+            or shown.token != token
+            or action not in shown.actions
+            or shown.message_id != event.message_id
+            or shown.generation != state.generation
+            or shown.episode != (draft.episode if draft else None)
+            or shown.version != (draft.version if draft else None)
+        ):
+            return None
+        state.presentation = None
+        return action
+
+    def _callback(self, state, action):
+        draft = state.draft
+        if action == "new" and draft is None:
+            state.draft = Draft(episode=str(uuid4()))
+        if action == "discard":
+            state.pending.pop(state.ordinary_input, None)
+            state.ordinary_claim = state.ordinary_input = None
+            if draft:
+                draft.review = True
+        if action == "continue":
+            return None, None, state.ordinary_input, None
+        if draft is None:
+            return None, None, None, None
+        if not action:
+            return "Действие устарело. Используйте кнопки нового сообщения.", None, None, None
+        if action == "view":
+            draft.review = True
+            draft.edit_field = None
+        if action == "skip" and draft.next_field:
+            draft.skip(draft.next_field)
+        if action == "cancel":
+            return None, "cancel", None, None
+        if action == "cancel_yes":
+            state.draft = None
+            state.last_result = "cancelled"
+            state.pending.clear()
+            state.ordinary_claim = state.ordinary_input = None
+        if action.startswith(("edit_", "accept_", "keep_")):
+            operation, index = action.split("_")
+            field = FIELDS[int(index)]
+            if operation == "edit":
+                draft.edit_field = field
+            elif operation == "accept" and field in draft.conflicts:
+                draft.put(field, [draft.conflicts[field]])
+            elif operation == "keep":
+                draft.conflicts.pop(field, None)
+        if action == "use_input" and draft.edit_field and state.ordinary_input:
+            original = state.pending[state.ordinary_input]
+            if (
+                original.safety == "clear"
+                and original.episode == draft.episode
+                and draft.put(draft.edit_field, [original.text])
+            ):
+                self._finish_text(state, original.input_id)
+                draft.edit_field = None
+                draft.review = True
+        if (
+            action == "save"
+            and draft.fields.get("С")
+            and not state.ordinary_input
+            and not draft.conflicts
+            and draft.edit_field is None
+        ):
+            intent = SaveIntent(
+                attempt_id=f"{draft.episode}:{draft.version}",
+                token=token_urlsafe(16),
+                episode=draft.episode,
+                version=draft.version,
+                generation=state.generation,
+            )
+            state.saving = intent
+            return None, None, None, intent
+        return None, None, None, None
+
+    async def _run_safety(self, user):
+        for _ in range(MAX_PENDING):
+            async with self.store.transaction(user) as tx:
+                state = tx.state
+                self._expire(state)
+                if state.halted or state.safety_claim:
+                    return
+                item = min(
+                    (item for item in state.pending.values() if item.safety == "queued"),
+                    key=lambda item: item.epoch,
+                    default=None,
+                )
+                if item is None:
+                    return
+                if not await tx.reserve_call("safety"):
+                    item.safety = "unknown"
+                    continue
+                claim = Claim(token=token_urlsafe(16), deadline=self.clock() + LEASE_SECONDS)
+                state.safety_claim = claim
+                state.safety_input = item.input_id
+                item.safety = "checking"
+            try:
+                result = await self.model.safety(item.text)
+                if type(result) is not bool:
+                    result = None
+            except ProviderUnavailable:
+                result = None
+            async with self.store.transaction(user) as tx:
+                state = tx.state
+                self._expire(state)
+                if state.safety_claim != claim or state.safety_input != item.input_id:
+                    return
+                state.safety_claim = state.safety_input = None
+                if result is True:
+                    state.halted = True
+                    state.pending.clear()
+                    state.ordinary_input = state.ordinary_claim = state.presentation = None
+                    return
+                current = state.pending[item.input_id]
+                current.safety = "clear" if result is False else "unknown"
+                if current.safety_only and result is False:
+                    del state.pending[item.input_id]
+
+    async def _apply_text(self, user, input_id, notice, mode, explicit_retry):
+        async with self.store.transaction(user) as tx:
+            state = tx.state
+            self._expire(state)
+            item = state.pending.get(input_id)
+            if (
+                not item
+                or item.safety_only
+                or item.safety != "clear"
+                or state.safety != "clear"
+                or state.saving
+                or state.ordinary_claim
+                or state.ordinary_input != input_id
+                or item.episode != (state.draft.episode if state.draft else None)
+            ):
+                return notice, mode
+            # A newly accepted second text revokes automatic handling of the first.
+            if item.epoch != state.generation and not explicit_retry:
+                return "Ранее принятую реплику нужно явно продолжить или отклонить.", mode
+            before = state.draft.model_copy(deep=True) if state.draft else None
+            notice, action = route_text(state, item.text, str(uuid4()))
+            if action not in FIELDS:
+                self._finish_text(state, input_id)
+                return notice, action
+            draft = state.draft
+            draft_version = draft.version
+            edit_field = draft.edit_field
+            epoch = state.generation
+            item.episode = draft.episode
+            claim = Claim(token=token_urlsafe(16), deadline=self.clock() + LEASE_SECONDS)
+            if not await tx.reserve_call("ordinary"):
+                state.draft = before
+                item.episode = before.episode if before else None
+                return (
+                    "Обработка временно недоступна. Повторите её или откажитесь от реплики.",
+                    None,
+                )
+            state.ordinary_claim = claim
+            situation = None if action == "С" else (draft.fields.get("С") or [None])[0]
+        try:
+            result = await self.model.extract(item.text, action, situation)
+            values = checked_spans(result, item.text, action)
+        except (ProviderUnavailable, ValueError):
+            result = None
+        async with self.store.transaction(user) as tx:
+            state = tx.state
+            self._expire(state)
+            current = state.draft
+            if (
+                state.ordinary_claim != claim
+                or state.safety != "clear"
+                or state.saving
+                or state.generation != epoch
+                or current is None
+                or current.episode != draft.episode
+                or current.version != draft_version
+                or current.edit_field != edit_field
+            ):
+                return None, None
+            state.ordinary_claim = None
+            if result is None:
+                state.draft = before
+                state.pending[input_id].episode = before.episode if before else None
+                return (
+                    "Не удалось обработать реплику. Повторите обработку или откажитесь от неё.",
+                    None,
+                )
+            self._finish_text(state, input_id)
+            if result.verdict == "other_episode":
+                return "Сначала завершите текущую запись или подтвердите её отмену.", None
+            if result.verdict == "ambiguous":
+                return QUESTIONS[action], None
+            if not current.put(action, values):
+                return "Сократите текст этого поля.", None
+            current.edit_field = None
+            return None, None
+
+    def _finish_text(self, state, input_id):
+        state.pending.pop(input_id, None)
+        state.ordinary_input = state.ordinary_claim = None
+
+    async def _commit_save(self, user, intent):
+        async with self.store.transaction(user) as tx:
+            state = tx.state
+            draft = state.draft
+            if state.saving != intent:
+                return
+            if (
+                state.safety != "clear"
+                or state.generation != intent.generation
+                or not draft
+                or draft.version != intent.version
+                or draft.episode != intent.episode
+                or state.ordinary_input
+                or not draft.fields.get("С")
+                or draft.conflicts
+            ):
+                self._reconcile(state)
+                return
+            await tx.insert_card(intent.attempt_id, intent.episode, draft.fields)
+            state.last_saved = intent.attempt_id
+            state.last_result = "saved"
+            state.draft = state.saving = state.presentation = None
+
+    async def _show(self, user, notice, mode):
+        async with self.store.transaction(user) as tx:
+            state = tx.state
+            if state.safety != "clear":
+                labels = {
+                    "pending": "Идёт проверка безопасности.",
+                    "unknown": "Проверку безопасности не удалось завершить.",
+                    "halted": "Учебный сценарий остановлен.",
+                }
+                text = labels[state.safety] + "\n\n" + HELP
+                if state.last_result == "saved":
+                    text += "\n\nПредыдущая запись сохранена."
+                actions = [("Проверить запись", "status")]
+                if state.safety == "unknown" and not state.denied:
+                    actions.append(("Повторить проверку", "retry_safety"))
+            else:
+                if state.last_result == "save_failed" and notice is None:
+                    notice = "Запись не сохранена. Проверьте итог и подтвердите его ещё раз."
+                text, actions = reply_for(state, notice, mode)
+            draft = state.draft
+            token = token_urlsafe(16)
+            state.presentation = Presentation(
+                token=token,
+                generation=state.generation,
+                episode=draft.episode if draft else None,
+                version=draft.version if draft else None,
+                actions=[action for _, action in actions],
+            )
+        output = Output(text, token, actions)
+        await self._deliver(user, output)
+
+    async def _deliver(self, user, output):
+        buttons = [
+            (label, action if action == "status" else f"{output.token}:{action}")
+            for label, action in output.actions
+        ]
+        async with self.store.transaction(user) as tx:
+            shown = tx.state.presentation
+            if shown and shown.token == output.token:
+                shown.message_id = await self.chat.send(user, output.text, buttons)

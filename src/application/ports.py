@@ -1,0 +1,38 @@
+from contextlib import AbstractAsyncContextManager
+from typing import Protocol
+
+from src.domain.dialogue import Extraction, SmerField
+from src.domain.state import Subject
+
+
+class StorageUnavailable(RuntimeError):
+    pass
+
+
+class ProviderUnavailable(RuntimeError):
+    pass
+
+
+class Transaction(Protocol):
+    state: Subject
+
+    async def register(self, update_id: int, digest: str) -> tuple[bool, bool]:
+        """Return whether this event is new and whether its ID already had another digest."""
+
+    async def reserve_call(self, kind: str) -> bool: ...
+
+    async def insert_card(self, attempt_id: str, episode: str, fields: dict) -> None: ...
+
+
+class Store(Protocol):
+    def transaction(self, subject: int) -> AbstractAsyncContextManager[Transaction]: ...
+
+
+class Model(Protocol):
+    async def safety(self, text: str) -> bool: ...
+
+    async def extract(self, text: str, field: SmerField, situation: str | None) -> Extraction: ...
+
+
+class Chat(Protocol):
+    async def send(self, subject: int, text: str, buttons: list[tuple[str, str]]) -> int: ...
