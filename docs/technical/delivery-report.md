@@ -19,7 +19,7 @@
 |---|---|
 | BASE_SHA и ветка | `f20039b29708acce3581eece6b8d48262582ab3b` · `feature/functional-mvp` |
 | Draft PR | [№10 в main](https://github.com/uralmetal/cbt-therapy-assistent/pull/10) |
-| Проверенная версия runtime | `bae998843007a0b9bdc83c7d6d2e0585957c1978`. Последующие изменения документов не затрагивают runtime |
+| Проверенная версия runtime | `20552d0a185e083e8f258353193b43f9c6057caf`. Последующие изменения документов не затрагивают runtime |
 | Render Blueprint | [Согласованный план](https://dashboard.render.com/blueprint/exs-dc6moct6e07s73ef8s3g/sync/exe-dc6mu17lk1mc73fa0nf0). Один бесплатный сервис внутри CBT Therapy Assistent. Применён, сервис live |
 | Аудит API Prototype | PARTIAL · [Результаты аудита](api-prototype.md#фактический-итог-и-аудит-30-ноября-2026) |
 | Проверка protected tree | PASS · `scripts/check-prototype.sh` |
@@ -129,7 +129,13 @@ U06 остановился при проверке согласованной ф
 
 Исходные дефекты больше не воспроизводятся в локальном PostgreSQL. На целевом Supabase пройден синтетический прогон с откатом транзакции. Проверены права runtime, сохранность двух существующих карточек и Halted. Миграция `0002` записана с SHA-256 `5f0c6097a9d863cc0a9d38f50986944031c449e64474de94d6887c7aaf65fbc2`. Независимое адресное ревью подтвердило регрессии и этапы применения миграции. 45 локальных тестов прошли, после уточнения блокировки повторены затронутые PostgreSQL-тесты.
 
-[Деплой Render](https://dashboard.render.com/web/srv-dc6n245g1s2s73d45hjg/deploys/dep-dc6q4pmi0phs73fndmag) live. Новый живой UAT ждёт отдельного допущенного аккаунта. Текущий аккаунт остался в Halted.
+[Деплой Render](https://dashboard.render.com/web/srv-dc6n245g1s2s73d45hjg/deploys/dep-dc6q4pmi0phs73fndmag) достиг live. Завершённый повторный прогон остался в Halted.
+
+## Повторный UAT с того же аккаунта
+
+По согласованию с заказчиком в закрытом синтетическом стенде выделен новый прогон для прежнего допущенного аккаунта. Операторское разрешение хранится в Supabase. У runtime есть право чтения этой записи. Supabase подтвердил сохранность двух карточек и прежнего Halted. После нового `/start` бот открывает чистое меню. Кнопки прежних прогонов остаются привязанными к своим пространствам состояния.
+
+Render [развернул 20552d0a](https://dashboard.render.com/web/srv-dc6n245g1s2s73d45hjg/deploys/dep-dc6qc1rrjlhs73eccst0). Проверены readiness, зарегистрированный Telegram webhook и миграция `0003`. 46 локальных тестов прошли с PostgreSQL. Ручная проверка U15 из экрана итога остаётся открытой.
 
 ## Дальнейшая работа
 
