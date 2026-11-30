@@ -411,6 +411,7 @@ async def test_approved_separate_uat_run_preserves_old_state_and_requires_start(
     await session.say(f"Начать запись. {CARD}")
     await session.press("Сохранить")
     await session.say("denied")
+    stale_status = session.callback("Проверить запись")
     old_subject = session.subject(1)
     other_subject = session.subject(2)
     new_subject = "a" * 64
@@ -437,3 +438,14 @@ async def test_approved_separate_uat_run_preserves_old_state_and_requires_start(
     assert not session.store.subjects[new_subject][2]
     assert session.store.subjects[old_subject] == prior
     assert session.store.subjects[other_subject] == unrelated
+
+    await session.say("С: Пошёл дождь.")
+    await session.press("Показать карточку")
+    session.store.commit_fault = "before"
+    await session.press("Сохранить")
+    pending = session.store.subjects[new_subject][0].saving
+    assert pending is not None
+    before = len(session.chat.messages)
+    await session.diary.handle(stale_status)
+    assert session.store.subjects[new_subject][0].saving == pending
+    assert len(session.chat.messages) == before

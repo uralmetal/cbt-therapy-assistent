@@ -1,5 +1,5 @@
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from secrets import token_urlsafe
 from uuid import uuid4
 
@@ -45,14 +45,33 @@ class Diary:
         self.clock = clock
         self.uat_run = uat_run
 
+    def _run_subject(self, user):
+        if self.uat_run and subject_key(user, self.fingerprint_key) == self.uat_run[0]:
+            return self.uat_run[1]
+        return None
+
     def _transaction(self, user):
-        subject = subject_key(user, self.fingerprint_key)
-        if self.uat_run and subject == self.uat_run[0]:
-            subject = self.uat_run[1]
+        subject = self._run_subject(user) or subject_key(user, self.fingerprint_key)
         return self.store.transaction(subject)
+
+    async def _send(self, user, text, buttons):
+        destination = self._run_subject(user)
+        if destination:
+            prefix = f"u{destination[:12]}:"
+            buttons = [(label, prefix + data) for label, data in buttons]
+        return await self.chat.send(user, text, buttons)
 
     async def handle(self, event: Event) -> None:
         user = event.subject
+        destination = self._run_subject(user)
+        if destination and event.callback:
+            prefix = f"u{destination[:12]}:"
+            if not event.callback.startswith(prefix):
+                return
+            callback = event.callback.removeprefix(prefix)
+            if not callback:
+                return
+            event = replace(event, callback=callback)
         run_input = None
         save = None
         show = True
@@ -65,12 +84,7 @@ class Diary:
         digest = event.digest(self.fingerprint_key)
         async with self._transaction(user) as tx:
             state = tx.state
-            if (
-                self.uat_run
-                and subject_key(user, self.fingerprint_key) == self.uat_run[0]
-                and state.generation == 0
-                and event.text != "/start"
-            ):
+            if destination and state.generation == 0 and event.text != "/start":
                 return
             fresh, conflict = await tx.register(event.update_id, digest)
             self._expire(state)
@@ -148,11 +162,11 @@ class Diary:
             elif event.text is None:
                 notice = "В учебном режиме доступен текстовый ввод."
         if checked_attempt:
-            await self.chat.send(user, checked_attempt, checked_buttons)
+            await self._send(user, checked_attempt, checked_buttons)
             return
         if static_action:
             text = HELP if static_action == "help" else "Учебный сеанс завершён. " + HELP
-            await self.chat.send(user, text, [("Проверить запись", "status")])
+            await self._send(user, text, [("Проверить запись", "status")])
             return
         await self._run_safety(user)
         if status_requested:
@@ -171,7 +185,7 @@ class Diary:
                             tx.state.saving.uncertain = True
                 except StorageUnavailable:
                     pass
-                await self.chat.send(
+                await self._send(
                     user,
                     "Результат сохранения неизвестен. Выберите «Проверить запись».",
                     [("Проверить запись", f"check:{save.token}")],
@@ -181,7 +195,7 @@ class Diary:
             await self._show(user, notice, mode)
 
     async def report_storage_unavailable(self, event):
-        await self.chat.send(
+        await self._send(
             event.subject,
             "Хранилище временно недоступно. " + HELP,
             [],
@@ -535,4 +549,4 @@ class Diary:
         async with self._transaction(user) as tx:
             shown = tx.state.presentation
             if shown and shown.token == output.token:
-                shown.message_id = await self.chat.send(user, output.text, buttons)
+                shown.message_id = await self._send(user, output.text, buttons)

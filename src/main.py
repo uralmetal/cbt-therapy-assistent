@@ -110,7 +110,7 @@ def app_factory():
                 sha256(hash_config.encode()).hexdigest(),
             )
             if uat_run:
-                if not await store.can_open_new_uat_run(uat_run[0]):
+                if not await store.bind_new_uat_run(*uat_run):
                     raise RuntimeError("prior UAT run is not eligible for a separate run")
                 log.info("Separate approved UAT run enabled")
             if bot_username:

@@ -89,15 +89,17 @@ async def test_uat_new_run_eligibility_rejects_halted_and_ordinary_subjects(sess
     await store.open()
     subject = session.subject(1)
     try:
-        assert not await store.can_open_new_uat_run(subject)
+        assert not await store.bind_new_uat_run(subject, "a" * 64)
         async with store.transaction(subject):
             pass
-        assert not await store.can_open_new_uat_run(subject)
+        assert not await store.bind_new_uat_run(subject, "a" * 64)
         async with store.transaction(subject) as tx:
             tx.state.denied = True
-        assert await store.can_open_new_uat_run(subject)
+        assert await store.bind_new_uat_run(subject, "a" * 64)
+        assert await store.bind_new_uat_run(subject, "a" * 64)
+        assert not await store.bind_new_uat_run(subject, "b" * 64)
         async with store.transaction(subject) as tx:
             tx.state.halted = True
-        assert not await store.can_open_new_uat_run(subject)
+        assert not await store.bind_new_uat_run(subject, "a" * 64)
     finally:
         await store.close()
