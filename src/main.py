@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import logging
 import os
 import re
@@ -13,6 +14,7 @@ from psycopg.conninfo import conninfo_to_dict
 
 from src.application.ports import ProviderUnavailable
 from src.application.service import Diary
+from src.domain.events import subject_key
 from src.infrastructure.postgres import PostgresStore, migrate
 from src.infrastructure.providers import Gemini, Telegram
 from src.infrastructure.render_probe import run_render_probe
@@ -81,7 +83,20 @@ def app_factory():
         return sha256(text.encode()).hexdigest() in hashes
 
     key = bytes.fromhex(fingerprint_key)
-    diary = Diary(store, gemini, telegram, admit, key)
+    uat_source = os.environ.get("CBT_UAT_NEW_RUN_SUBJECT", "").strip()
+    uat_run_id = os.environ.get("CBT_UAT_NEW_RUN_ID", "").strip()
+    uat_run = None
+    if uat_source or uat_run_id:
+        if (
+            not re.fullmatch(r"[a-f0-9]{64}", uat_source)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", uat_run_id)
+            or uat_source not in {subject_key(user, key) for user in allowed}
+            or not admit("/start")
+        ):
+            raise ValueError("invalid approved UAT run configuration")
+        destination = hmac.digest(key, f"uat-run:{uat_source}:{uat_run_id}".encode(), "sha256")
+        uat_run = (uat_source, destination.hex())
+    diary = Diary(store, gemini, telegram, admit, key, uat_run=uat_run)
     probe_id = os.environ.get("CBT_RENDER_PROBE_ID", "").strip()
 
     @asynccontextmanager
@@ -94,6 +109,10 @@ def app_factory():
                 len(hashes),
                 sha256(hash_config.encode()).hexdigest(),
             )
+            if uat_run:
+                if not await store.can_open_new_uat_run(uat_run[0]):
+                    raise RuntimeError("prior UAT run is not eligible for a separate run")
+                log.info("Separate approved UAT run enabled")
             if bot_username:
                 if not await store.ready():
                     raise RuntimeError("Telegram webhook requires a ready database")

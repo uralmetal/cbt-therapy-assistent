@@ -82,3 +82,22 @@ async def test_pg_global_budget_is_shared(session, postgres):
         assert sorted(result) == [False, True]
     finally:
         await store.close()
+
+
+async def test_uat_new_run_eligibility_rejects_halted_and_ordinary_subjects(session, postgres):
+    store = PostgresStore(postgres, 5, 30)
+    await store.open()
+    subject = session.subject(1)
+    try:
+        assert not await store.can_open_new_uat_run(subject)
+        async with store.transaction(subject):
+            pass
+        assert not await store.can_open_new_uat_run(subject)
+        async with store.transaction(subject) as tx:
+            tx.state.denied = True
+        assert await store.can_open_new_uat_run(subject)
+        async with store.transaction(subject) as tx:
+            tx.state.halted = True
+        assert not await store.can_open_new_uat_run(subject)
+    finally:
+        await store.close()

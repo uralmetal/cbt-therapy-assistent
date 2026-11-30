@@ -133,6 +133,22 @@ class PostgresStore:
         except (psycopg.Error, PoolTimeout) as exc:
             raise StorageUnavailable from exc
 
+    async def can_open_new_uat_run(self, subject):
+        async with self.pool.connection() as connection:
+            cursor = await connection.execute(
+                """
+                SELECT state->>'halted' = 'false'
+                    AND state->>'denied' = 'true'
+                    AND state->'draft' = 'null'::jsonb
+                    AND state->'saving' = 'null'::jsonb
+                FROM cbt.subject
+                WHERE subject_id = %s
+                """,
+                (subject,),
+            )
+            row = await cursor.fetchone()
+            return row is not None and row[0] is True
+
     async def ready(self):
         try:
             async with self.pool.connection() as connection:

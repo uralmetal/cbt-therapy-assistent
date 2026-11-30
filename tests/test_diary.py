@@ -403,3 +403,37 @@ async def test_render_probe_checks_both_routes_once_without_telegram(session, ca
     assert "Gemini smoke acknowledgement: PASS" in caplog.text
     assert not session.chat.messages
     assert not any(cards for _, _, cards, _ in session.store.subjects.values())
+
+
+async def test_approved_separate_uat_run_preserves_old_state_and_requires_start(session):
+    from src.application.service import Diary
+
+    await session.say(f"Начать запись. {CARD}")
+    await session.press("Сохранить")
+    await session.say("denied")
+    old_subject = session.subject(1)
+    other_subject = session.subject(2)
+    new_subject = "a" * 64
+    prior = session.store.subjects[old_subject]
+    assert prior[0].denied and len(prior[2]) == 1
+    await session.say(f"Начать запись. {CARD}", user=2)
+    unrelated = session.store.subjects[other_subject]
+    session.diary = Diary(
+        session.store,
+        session.model,
+        session.chat,
+        lambda text: text != "denied",
+        session.diary.fingerprint_key,
+        uat_run=(old_subject, new_subject),
+    )
+
+    before = len(session.chat.messages)
+    await session.say("Начать запись")
+    assert len(session.chat.messages) == before
+    await session.say("/start")
+    assert "Новая запись" in session.chat.latest()[3]
+    await session.press("Новая запись")
+    assert session.store.subjects[new_subject][0].draft is not None
+    assert not session.store.subjects[new_subject][2]
+    assert session.store.subjects[old_subject] == prior
+    assert session.store.subjects[other_subject] == unrelated

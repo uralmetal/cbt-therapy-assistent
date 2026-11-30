@@ -27,7 +27,15 @@ class Output:
 
 class Diary:
     def __init__(
-        self, store: Store, model: Model, chat: Chat, admit, fingerprint_key, clock=time.time
+        self,
+        store: Store,
+        model: Model,
+        chat: Chat,
+        admit,
+        fingerprint_key,
+        clock=time.time,
+        *,
+        uat_run=None,
     ):
         self.store = store
         self.model = model
@@ -35,9 +43,13 @@ class Diary:
         self.admit = admit
         self.fingerprint_key = fingerprint_key
         self.clock = clock
+        self.uat_run = uat_run
 
     def _transaction(self, user):
-        return self.store.transaction(subject_key(user, self.fingerprint_key))
+        subject = subject_key(user, self.fingerprint_key)
+        if self.uat_run and subject == self.uat_run[0]:
+            subject = self.uat_run[1]
+        return self.store.transaction(subject)
 
     async def handle(self, event: Event) -> None:
         user = event.subject
@@ -53,6 +65,13 @@ class Diary:
         digest = event.digest(self.fingerprint_key)
         async with self._transaction(user) as tx:
             state = tx.state
+            if (
+                self.uat_run
+                and subject_key(user, self.fingerprint_key) == self.uat_run[0]
+                and state.generation == 0
+                and event.text != "/start"
+            ):
+                return
             fresh, conflict = await tx.register(event.update_id, digest)
             self._expire(state)
             if not fresh:
