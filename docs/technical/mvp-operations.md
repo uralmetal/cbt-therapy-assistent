@@ -30,3 +30,44 @@ uv run --locked ruff format --check src tests
 - При холодном старте проверьте HTTP-готовность и статус webhook, включая число ожидающих обновлений. Для неизвестного результата сохранения используйте «Проверить запись» или согласованную команду `/status`. Старые кнопки не подтверждают новый показ.
 - Для отката приложения выберите предыдущий проверенный commit, совместимый с фактической версией миграции, и выполните повторный webhook smoke-test. Не удаляйте данные ради отката. При несовместимости сначала остановите закрытый прогон, согласуйте восстановление только на изолированном Supabase и зафиксируйте версию схемы, состояние сохранений, правила удаления и сохранение блокировок.
 - По решению заказчика синтетические карточки хранятся без заданного срока, после прогона обязательного удаления нет. Резервные копии на этом этапе отдельно не настраиваются. Не обещайте восстановление из резервной копии на Free без проверки возможностей провайдера. Разрешённые обработанные реплики удаляются из рабочего набора, а нерешённые блокировки сохраняются. Удаление текста не может разблокировать Halted или нерешённый вход.
+
+## Значения в форме первого применения
+
+Откройте ссылку на актуальный Render-план из [Delivery Report](delivery-report.md). В форме применения найдите переменные сервиса внутри **CBT Therapy Assistent → Functional MVP**. Для уже созданного сервиса используйте его вкладку **Environment**. Вводите значения в Render Dashboard.
+
+| Переменная | Какое значение ввести |
+|---|---|
+| `TELEGRAM_BOT_TOKEN` | Токен выделенного `@CBT_therapy_assistent_bot` из BotFather |
+| `TELEGRAM_ALLOWED_USER_IDS` | Числовые ID согласованных личных аккаунтов через запятую |
+| `TELEGRAM_WEBHOOK_SECRET` | Случайная строка из первого запуска `openssl rand -hex 32` |
+| `INBOX_HMAC_KEY` | Второй независимый результат `openssl rand -hex 32` |
+| `APPROVED_PROFILE_ID` | `closed-synthetic-uat-2026-11-30` |
+| `APPROVED_TEXT_SHA256` | Одна строка из команды ниже |
+| `GEMINI_API_KEY` | Ключ отдельного проекта Gemini в AI Studio |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite`, если именно она доступна без оплаты в выбранном проекте |
+| `GEMINI_CALLS_PER_MINUTE`, `GEMINI_CALLS_PER_DAY` | Целые пределы, укладывающиеся в фактические RPM/RPD выбранного проекта и его TPM |
+| `DATABASE_URL` | Защищённая строка подключения роли `cbt_runtime` из отдельного Supabase-проекта |
+
+Сформируйте список хешей из согласованного протокола UAT. Запускайте из корня репозитория.
+
+```bash
+python3 - <<'PY'
+from hashlib import sha256
+from pathlib import Path
+import re
+
+uat = Path("docs/product/uat-functional-mvp.md").read_text(encoding="utf-8")
+messages = dict.fromkeys([*re.findall(r"`([^`\n]+)`", uat), "/status", "/help", "итог"])
+print(",".join(sha256(message.encode("utf-8")).hexdigest() for message in messages))
+PY
+```
+
+### Подключение роли Supabase
+
+В [проекте Supabase](https://supabase.com/dashboard/project/wiyhewtjwhmttpeqmgwk) миграция `0001` и права роли `cbt_runtime` уже настроены. Через **Connect → Session pooler** возьмите имя хоста и порт из строки подключения этого проекта. Задайте пароль роли `cbt_runtime` через `\password cbt_runtime` в защищённой административной сессии `psql`, подключённой с проверкой TLS. `psql` запрашивает пароль без отображения и шифрует его на клиенте. Храните пароль роли в менеджере паролей. [Роли Supabase](https://supabase.com/docs/guides/database/postgres/roles) · [Команда psql](https://www.postgresql.org/docs/current/app-psql.html)
+
+Для `DATABASE_URL` используйте строку Session Pooler с именем `cbt_runtime.wiyhewtjwhmttpeqmgwk` вместо `postgres.wiyhewtjwhmttpeqmgwk`, паролем роли `cbt_runtime` и параметрами `sslmode=verify-full&sslrootcert=system`, если endpoint использует сертификат от системного доверенного центра. Специальные символы пароля в URI должны быть percent-encoded. Если системная проверка сертификата не проходит, используйте предоставленный Supabase CA через Render Secret File и задайте путь `sslrootcert` к нему. [TLS Supabase](https://supabase.com/docs/guides/database/connecting-to-postgres#connecting-with-ssl)
+
+### Как получить свои Telegram ID
+
+До регистрации webhook согласованные участники могут отправить боту `/start`. Владелец бота может посмотреть ID в ответе `getUpdates` через защищённый клиент. В выводе оставьте только ID приватных отправителей, выведите их себе в локальном терминале и перенесите непосредственно в `TELEGRAM_ALLOWED_USER_IDS`. Перепроверьте, что каждый ID принадлежит заранее согласованному участнику. Когда webhook уже установлен, `getUpdates` не работает. [Telegram getUpdates](https://core.telegram.org/bots/api#getupdates)

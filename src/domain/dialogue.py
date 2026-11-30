@@ -18,9 +18,16 @@ _FOREIGN_SPEECH = re.compile(
     r"(?:[\s,:—-]+[«„\"]|[\s,:—-]+что\b)",
     re.IGNORECASE,
 )
-_FIRST_PERSON = re.compile(
-    r"^я\s+(?:сказал[аи]?|написал[аи]?|ответил[аи]?|подумал[аи]?)\b", re.IGNORECASE
+_FIRST_PERSON_QUOTE = re.compile(
+    r"^я\s+(?:сказал[аи]?|написал[аи]?|ответил[аи]?|подумал[аи]?)"
+    r'\s*[:,—-]\s*[«„“"][^«»„“”"]+[»“”"]\s*[.!?]?$',
+    re.IGNORECASE,
 )
+_SPEECH_VERB = re.compile(
+    r"\b(?:сказал[аи]?|написал[аи]?|ответил[аи]?|подумал[аи]?|заметил[аи]?|произн[её]с(?:ла|ли)?)\b",
+    re.IGNORECASE,
+)
+_QUOTE = re.compile(r'[«»„“”"]')
 _UNCERTAIN = {"не знаю", "не помню", "не уверен", "не уверена", "мне нехорошо"}
 
 
@@ -53,10 +60,13 @@ class Draft(BaseModel):
 
     @property
     def has_situation(self) -> bool:
-        return any(value.strip() for value in self.fields.get("С", []))
+        return any(
+            value.strip() and not clearly_ambiguous(value, "С")
+            for value in self.fields.get("С", [])
+        )
 
     def put(self, field: SmerField, values: list[str]) -> bool:
-        if any(not value.strip() for value in values):
+        if any(not value.strip() or clearly_ambiguous(value, field) for value in values):
             return False
         values = list(dict.fromkeys(values))
         if sum(len(value.encode("utf-16-le")) // 2 for value in values) + len(values) > MAX_FIELD:
@@ -100,8 +110,12 @@ def clearly_ambiguous(text: str, field: SmerField) -> bool:
         return True
     if field == "Э" and re.search(r"\b(?:чувствую|чувствовал[аи]?)\s*,?\s+что\b", normalized):
         return True
-    speech = _FOREIGN_SPEECH.search(normalized)
-    return bool(speech and not _FIRST_PERSON.match(normalized))
+    if _FIRST_PERSON_QUOTE.fullmatch(normalized):
+        return False
+    return bool(
+        _FOREIGN_SPEECH.search(normalized)
+        or (_QUOTE.search(normalized) and _SPEECH_VERB.search(normalized))
+    )
 
 
 _ATTRIBUTION = {

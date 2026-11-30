@@ -103,6 +103,7 @@ class Diary:
                             item.safety = "queued"
                 elif action == "status":
                     await self._reconcile(tx)
+                    notice = self._status_notice(state)
                 elif action and action.startswith("check:"):
                     token = action.removeprefix("check:")
                     if state.saving and state.saving.token == token:
@@ -138,6 +139,7 @@ class Diary:
         if status_requested:
             async with self._transaction(user) as tx:
                 await self._reconcile(tx)
+                notice = self._status_notice(tx.state)
         if run_input:
             notice, mode = await self._apply_text(user, run_input, notice, mode, explicit_retry)
         if save:
@@ -173,6 +175,17 @@ class Diary:
             state.safety_claim = state.safety_input = None
         if state.ordinary_claim and state.ordinary_claim.deadline <= now:
             state.ordinary_claim = None
+
+    def _status_notice(self, state):
+        if state.last_result == "save_failed":
+            if state.last_saved:
+                return (
+                    "Последняя попытка не записала карточку. Ранее подтверждённая запись сохранена."
+                )
+            return "Последняя попытка не сохранила карточку."
+        if state.last_saved:
+            return "Последняя подтверждённая карточка сохранена."
+        return None
 
     async def _reconcile(self, tx):
         state = tx.state
@@ -333,16 +346,27 @@ class Diary:
             # A newly accepted second text revokes automatic handling of the first.
             if item.epoch != state.generation and not explicit_retry:
                 return "Ранее принятую реплику нужно явно продолжить или отклонить.", mode
-            had_draft = state.draft is not None
             content = item.text[item.content_start :]
-            notice, action = route_text(state, content, str(uuid4()))
-            if action not in FIELDS:
-                self._finish_text(state, input_id)
-                return notice, action
+            action = item.target_field
+            if action is None:
+                had_draft = state.draft is not None
+                notice, action = route_text(state, content, str(uuid4()))
+                if action not in FIELDS:
+                    self._finish_text(state, input_id)
+                    return notice, action
+                if not had_draft and (start := START.match(content)):
+                    content = content[start.end() :].lstrip(" .,:—")
+                    item.content_start = len(item.text) - len(content)
+                item.target_field = action
+                item.explicit_edit = state.draft.edit_field == action
             draft = state.draft
-            if not had_draft and (start := START.match(content)):
-                content = content[start.end() :].lstrip(" .,:—")
-                item.content_start = len(item.text) - len(content)
+            if draft.edit_field not in {None, action} or (
+                not item.explicit_edit and (action in draft.fields or action in draft.skipped)
+            ):
+                return (
+                    "Исходное поле изменилось. Укажите правку или откажитесь от принятой реплики.",
+                    None,
+                )
             if clearly_ambiguous(content, action):
                 self._finish_text(state, input_id)
                 return QUESTIONS[action], None
@@ -360,7 +384,7 @@ class Diary:
             situation = None if action == "С" else (draft.fields.get("С") or [None])[0]
         try:
             result = await self.model.extract(content, action, situation)
-            values = checked_spans(result, content, action, allow_related=edit_field is None)
+            values = checked_spans(result, content, action, allow_related=not item.explicit_edit)
         except (ProviderUnavailable, ValueError):
             result = None
         async with self._transaction(user) as tx:

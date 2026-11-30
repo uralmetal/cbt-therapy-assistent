@@ -324,3 +324,56 @@ async def test_old_status_button_cannot_reconcile_new_episode(session):
     assert session.state().saving == pending_b
     assert session.chat.latest()[2] == "Проверенная запись сохранена."
     assert len(session.cards()) == 1
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "„Я опоздаю“, — сказал коллега",
+        "Я сказал коллеге привет. Коллега ответил: “Я опоздаю”",
+    ],
+)
+async def test_reordered_and_mixed_quoted_speech_needs_clarification(session, source):
+    await session.say("Начать запись. С: Автобус уехал.")
+    quote = "Я опоздаю"
+    offset = source.index(quote)
+    session.model.ordinary_result = Extraction.model_validate(
+        {
+            "verdict": "clear",
+            "spans": [{"field": "М", "start": offset, "end": offset + len(quote), "quote": quote}],
+        }
+    )
+    await session.say(source)
+    assert "М" not in session.state().draft.fields
+
+
+async def test_retry_after_view_preserves_pending_input_field(session):
+    await session.say("Начать запись")
+    session.model.ordinary_result = False
+    await session.say("Автобус уехал.")
+    await session.press("Показать карточку")
+    session.model.ordinary_result = None
+    await session.press("Повторить обработку")
+    assert session.state().draft.fields == {"С": ["Автобус уехал."]}
+    assert [call[0] for call in session.model.ordinary_seen] == ["Автобус уехал."] * 2
+
+
+async def test_status_reports_saved_card_when_telegram_lost_success_notification(session):
+    await session.say("Начать запись. " + CARD)
+    session.chat.fail = True
+    with pytest.raises(ProviderUnavailable):
+        await session.press("Сохранить")
+    session.chat.fail = False
+    await session.say("Начать запись. С: Урок.")
+    await session.say("/status")
+    assert "Последняя подтверждённая карточка сохранена." in session.chat.latest()[2]
+    assert len(session.cards()) == 1
+    assert session.state().draft.fields == {"С": ["Урок."]}
+
+
+async def test_edit_unknown_situation_cannot_enable_save(session):
+    await session.say("Начать запись")
+    await session.say("заменить С: не знаю")
+    await session.press("Показать карточку")
+    assert not session.state().draft.has_situation
+    assert "Сохранить" not in session.chat.latest()[3]

@@ -2,7 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from src.domain.dialogue import Draft
+from src.domain.dialogue import Draft, SmerField
 
 SafetyStatus = Literal["clear", "pending", "unknown", "halted"]
 
@@ -20,6 +20,8 @@ class IncomingText(BaseModel):
     epoch: int
     episode: str | None
     content_start: int = 0
+    target_field: SmerField | None = None
+    explicit_edit: bool = False
 
 
 class Presentation(BaseModel):
