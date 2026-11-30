@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 from pathlib import Path
 
@@ -21,6 +22,7 @@ class Gemini:
             raise ValueError("invalid Gemini model")
         self.http = http
         self.key = key
+        self.model = model
         self.url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         )
@@ -73,6 +75,13 @@ class Gemini:
                 if not 0 < len(answer) <= 8192:
                     raise ProviderUnavailable
                 return schema.model_validate_json(answer)
+        except httpx.HTTPStatusError as error:
+            logging.getLogger("uvicorn.error").warning(
+                "Gemini API rejected model %s with HTTP %s",
+                self.model,
+                error.response.status_code,
+            )
+            raise ProviderUnavailable from None
         except (
             httpx.HTTPError,
             TimeoutError,

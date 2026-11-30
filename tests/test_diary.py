@@ -5,6 +5,7 @@ import pytest
 
 from src.application.ports import ProviderUnavailable, StorageUnavailable
 from src.domain.dialogue import Extraction
+from src.infrastructure.render_probe import SAFETY_FIXTURE, run_render_probe
 
 CARD = "С: Автобус уехал. М: Опоздаю. Э: Досада. Р: Проверил расписание."
 
@@ -377,3 +378,18 @@ async def test_edit_unknown_situation_cannot_enable_save(session):
     await session.press("Показать карточку")
     assert not session.state().draft.has_situation
     assert "Сохранить" not in session.chat.latest()[3]
+
+
+async def test_render_probe_checks_both_routes_once_without_telegram(session, caplog):
+    session.model.safety_results[SAFETY_FIXTURE] = True
+    caplog.set_level("INFO", logger="uvicorn.error")
+    args = (session.store, session.model, lambda _: True, b"fixture-key", "acceptance-run")
+    await run_render_probe(*args)
+    await run_render_probe(*args)
+
+    assert "Gemini smoke ordinary: PASS" in caplog.text
+    assert "Gemini smoke safety: PASS" in caplog.text
+    assert len(session.model.ordinary_seen) == 1
+    assert len(session.model.safety_seen) == 2
+    assert not session.chat.messages
+    assert not any(cards for _, _, cards, _ in session.store.subjects.values())

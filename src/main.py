@@ -15,6 +15,7 @@ from src.application.ports import ProviderUnavailable
 from src.application.service import Diary
 from src.infrastructure.postgres import PostgresStore, migrate
 from src.infrastructure.providers import Gemini, Telegram
+from src.infrastructure.render_probe import run_render_probe
 from src.interfaces.http import create_app
 
 
@@ -75,13 +76,13 @@ def app_factory():
     http = httpx.AsyncClient(timeout=httpx.Timeout(4), trust_env=False)
     telegram = Telegram(http, token)
     gemini = Gemini(http, _required("GEMINI_API_KEY"), _required("GEMINI_MODEL"))
-    diary = Diary(
-        store,
-        gemini,
-        telegram,
-        lambda text: sha256(text.encode()).hexdigest() in hashes,
-        bytes.fromhex(fingerprint_key),
-    )
+
+    def admit(text):
+        return sha256(text.encode()).hexdigest() in hashes
+
+    key = bytes.fromhex(fingerprint_key)
+    diary = Diary(store, gemini, telegram, admit, key)
+    probe_id = os.environ.get("CBT_RENDER_PROBE_ID", "").strip()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -109,6 +110,9 @@ def app_factory():
                         log.warning("Telegram webhook registration skipped: %s", error)
                     else:
                         log.info("Telegram webhook verified by Bot API")
+            if probe_id:
+                log.info("Gemini smoke model=%s", gemini.model)
+                await run_render_probe(store, gemini, admit, key, probe_id)
             yield
         finally:
             await store.close()
