@@ -449,3 +449,28 @@ async def test_approved_separate_uat_run_preserves_old_state_and_requires_start(
     await session.diary.handle(stale_status)
     assert session.store.subjects[new_subject][0].saving == pending
     assert len(session.chat.messages) == before
+
+
+async def test_quota_pauses_safety_without_losing_input_and_showing_the_reason(
+    session, monkeypatch
+):
+    from conftest import MemoryTransaction
+
+    await session.say("Начать запись")
+
+    async def over_budget(self, kind):
+        return False
+
+    with monkeypatch.context() as overrides:
+        overrides.setattr(MemoryTransaction, "reserve_call", over_budget)
+        await session.say("Автобус уехал.")
+        assert session.state().safety == "unknown"
+        assert "Достигнут лимит вызовов" in session.chat.latest()[2]
+        assert session.model.ordinary_seen == []
+        assert len(session.model.safety_seen) == 1
+
+    await session.press("Повторить проверку")
+    assert session.state().safety == "clear"
+    assert "Достигнут лимит вызовов" not in session.chat.latest()[2]
+    await session.press("Повторить обработку")
+    assert session.state().draft.fields == {"С": ["Автобус уехал."]}

@@ -333,7 +333,9 @@ class Diary:
                     return
                 if not await tx.reserve_call("safety"):
                     item.safety = "unknown"
+                    item.quota_limited = True
                     continue
+                item.quota_limited = False
                 claim = Claim(token=token_urlsafe(16), deadline=self.clock() + LEASE_SECONDS)
                 state.safety_claim = claim
                 state.safety_input = item.input_id
@@ -410,7 +412,10 @@ class Diary:
             claim = Claim(token=token_urlsafe(16), deadline=self.clock() + LEASE_SECONDS)
             if not await tx.reserve_call("ordinary"):
                 return (
-                    "Обработка временно недоступна. Повторите её или откажитесь от реплики.",
+                    (
+                        "Достигнут лимит вызовов. Реплика сохранена для обработки. "
+                        "Позже нажмите «Повторить обработку» или откажитесь от реплики."
+                    ),
                     None,
                 )
             state.ordinary_claim = claim
@@ -498,6 +503,18 @@ class Diary:
                     "halted": "Учебный сценарий остановлен.",
                 }
                 text = labels[state.safety] + "\n\n" + HELP
+                if (
+                    state.safety == "unknown"
+                    and not state.denied
+                    and any(
+                        item.safety == "unknown" and item.quota_limited
+                        for item in state.pending.values()
+                    )
+                ):
+                    text += (
+                        "\n\nДостигнут лимит вызовов. Реплика ждёт проверки. "
+                        "После восстановления лимита нажмите «Повторить проверку»."
+                    )
                 if state.last_result == "saved":
                     text += "\n\nПредыдущая запись сохранена."
                 if state.last_result == "save_failed":

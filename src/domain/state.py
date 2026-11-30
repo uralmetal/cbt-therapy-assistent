@@ -19,6 +19,7 @@ class IncomingText(BaseModel):
     safety: Literal["queued", "checking", "unknown", "clear"]
     epoch: int
     episode: str | None
+    quota_limited: bool = False
     content_start: int = 0
     target_field: SmerField | None = None
     explicit_edit: bool = False
