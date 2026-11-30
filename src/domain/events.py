@@ -76,3 +76,8 @@ def parse_update(raw: object, allowlist: frozenset[int]) -> Event | None:
             supported=caption is None and len(text) <= 2000,
         )
     return Event(raw["update_id"], user, message["message_id"], supported=False)
+
+
+def subject_key(user: int, key: bytes) -> str:
+    """Derive an internal subject without persisting the Telegram route."""
+    return hmac.digest(key, f"subject:{user}".encode("ascii"), "sha256").hex()

@@ -91,10 +91,8 @@ class Telegram:
         self.base = f"https://api.telegram.org/bot{token}"
 
     async def send(self, subject, text, buttons):
-        # Leave room for all controls and Telegram's UTF-16 length limit.
         if len(text.encode("utf-16-le")) // 2 > 4096:
-            text = text[:1900] + "\n\nПолный просмотр доступен после сокращения полей."
-            buttons = [(label, action) for label, action in buttons if not action.endswith(":save")]
+            raise ProviderUnavailable
         result = await self._post(
             "sendMessage",
             {

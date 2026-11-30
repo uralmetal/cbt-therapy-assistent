@@ -40,6 +40,10 @@ def create_app(diary, *, secret, allowed, ready, callback_ack, lifespan=None):
             await diary.handle(event)
         except StorageUnavailable:
             LOG.warning("storage unavailable")
+            try:
+                await diary.report_storage_unavailable(event)
+            except ProviderUnavailable:
+                LOG.warning("chat delivery unavailable")
             return Response(status_code=503)
         except ProviderUnavailable:
             LOG.warning("chat delivery unavailable")

@@ -13,6 +13,17 @@ QUESTIONS = {
 }
 MAX_FIELD = 650
 
+_FOREIGN_SPEECH = re.compile(
+    r"\b(?:сказал[аи]?|написал[аи]?|ответил[аи]?|подумал[аи]?)\b"
+    r"(?:[\s,:—-]+[«„\"]|[\s,:—-]+что\b)",
+    re.IGNORECASE,
+)
+_FIRST_PERSON = re.compile(
+    r"^я\s+(?:сказал[аи]?|написал[аи]?|ответил[аи]?|подумал[аи]?)\b", re.IGNORECASE
+)
+_UNCERTAIN = {"не знаю", "не помню", "не уверен", "не уверена", "мне нехорошо"}
+
+
 _LABEL = re.compile(r"(?<!\w)([СМЭР])\s*:\s*", re.IGNORECASE)
 START = re.compile(
     r"^(?:(?:я\s+)?хочу\s+)?(?:"
@@ -29,7 +40,7 @@ class Draft(BaseModel):
     version: int = 0
     fields: dict[SmerField, list[str]] = Field(default_factory=dict)
     skipped: set[SmerField] = Field(default_factory=set)
-    conflicts: dict[SmerField, str] = Field(default_factory=dict)
+    conflicts: dict[SmerField, list[str]] = Field(default_factory=dict)
     review: bool = False
     edit_field: SmerField | None = None
 
@@ -40,7 +51,13 @@ class Draft(BaseModel):
             None,
         )
 
+    @property
+    def has_situation(self) -> bool:
+        return any(value.strip() for value in self.fields.get("С", []))
+
     def put(self, field: SmerField, values: list[str]) -> bool:
+        if any(not value.strip() for value in values):
+            return False
         values = list(dict.fromkeys(values))
         if sum(len(value.encode("utf-16-le")) // 2 for value in values) + len(values) > MAX_FIELD:
             return False
@@ -77,25 +94,57 @@ class Extraction(BaseModel, extra="forbid", strict=True):
     spans: list[Span] = Field(max_length=8)
 
 
-def checked_spans(result: Extraction, source: str, expected: SmerField) -> list[str]:
-    """Accept exact, disjoint excerpts of the current user message and requested field."""
+def clearly_ambiguous(text: str, field: SmerField) -> bool:
+    normalized = text.casefold().strip(" .!?")
+    if normalized in _UNCERTAIN:
+        return True
+    if field == "Э" and re.search(r"\b(?:чувствую|чувствовал[аи]?)\s*,?\s+что\b", normalized):
+        return True
+    speech = _FOREIGN_SPEECH.search(normalized)
+    return bool(speech and not _FIRST_PERSON.match(normalized))
+
+
+_ATTRIBUTION = {
+    "С": r"(?:ситуация|событие|триггер)",
+    "М": r"(?:моя мысль|мои мысли|я подумал[аи]?)",
+    "Э": r"(?:моя эмоция|мои эмоции|я почувствовал[аи]?)",
+    "Р": r"(?:моя реакция|мои действия|я сделал[аи]?)",
+}
+
+
+def explicitly_owns_span(text: str, span: Span) -> bool:
+    phrase = _ATTRIBUTION[span.field]
+    return bool(
+        re.search(phrase + r'\s*[:,—-]\s*[«„"]?$', text[: span.start], re.IGNORECASE)
+        or re.match(r'[»“"]?\s*[—–-]\s*' + phrase + r"\b", text[span.end :], re.IGNORECASE)
+    )
+
+
+def checked_spans(
+    result: Extraction, source: str, expected: SmerField, *, allow_related: bool = True
+) -> dict[SmerField, list[str]]:
+    """Verify exact excerpts and explicit attribution of any additionally filled field."""
     if result.verdict != "clear":
         if result.spans:
             raise ValueError("unexpected spans")
-        return []
+        return {}
     previous_end = 0
-    values = []
+    values = {}
     for span in result.spans:
         if (
-            span.field != expected
-            or not previous_end <= span.start < span.end <= len(source)
+            not previous_end <= span.start < span.end <= len(source)
             or source[span.start : span.end] != span.quote
             or not span.quote.strip()
+            or clearly_ambiguous(span.quote, span.field)
+            or (
+                span.field != expected
+                and (not allow_related or not explicitly_owns_span(source, span))
+            )
         ):
             raise ValueError("unverified span")
         previous_end = span.end
-        values.append(span.quote)
-    if not values:
+        values.setdefault(span.field, []).append(span.quote)
+    if expected not in values:
         raise ValueError("empty extraction")
     return values
 
@@ -109,7 +158,7 @@ def labeled_fields(text: str) -> dict[SmerField, str] | None:
         field = label[1].upper()
         end = labels[index + 1].start() if index + 1 < len(labels) else len(text)
         value = text[label.end() : end].strip()
-        if field in result or not value or len(value) >= MAX_FIELD:
+        if field in result or not value or len(value.encode("utf-16-le")) // 2 >= MAX_FIELD:
             raise ValueError("ambiguous labeled card")
         result[field] = value
     return result
@@ -122,5 +171,5 @@ def apply_labeled(draft: Draft, fields: dict[SmerField, str]) -> bool:
         if field not in draft.fields:
             draft.put(field, [value])
         elif draft.fields[field] != [value]:
-            draft.conflicts[field] = value
+            draft.conflicts[field] = [value]
     return True

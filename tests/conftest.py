@@ -7,15 +7,18 @@ import pytest
 from src.application.ports import ProviderUnavailable, StorageUnavailable
 from src.application.service import Diary
 from src.domain.dialogue import Extraction
-from src.domain.events import Event
+from src.domain.events import Event, subject_key
 from src.domain.state import Subject
 
 
 class MemoryTransaction:
-    def __init__(self, state, seen, cards):
+    def __init__(self, state, seen, cards, attempts, commit_fault):
         self.state = state
         self.seen = seen
         self.cards = cards
+        self.attempts = attempts
+        self.commit_fault = commit_fault
+        self.inserted = False
 
     async def register(self, update_id, digest):
         seen = self.seen.setdefault(update_id, set())
@@ -26,7 +29,19 @@ class MemoryTransaction:
     async def reserve_call(self, kind):
         return True
 
+    async def record_save(self, token, attempt_id):
+        self.attempts[token] = "pending"
+
+    async def finish_save(self, token, outcome):
+        self.attempts[token] = outcome
+
+    async def save_status(self, token):
+        return self.attempts.get(token)
+
     async def insert_card(self, attempt_id, episode, fields):
+        if self.commit_fault == "before":
+            raise StorageUnavailable
+        self.inserted = True
         assert attempt_id not in self.cards
         self.cards[attempt_id] = deepcopy(fields)
 
@@ -36,15 +51,21 @@ class MemoryStore:
         self.locks = {}
         self.subjects = {}
         self.fail = False
+        self.commit_fault = None
 
     @asynccontextmanager
     async def transaction(self, user):
         if self.fail:
             raise StorageUnavailable
         async with self.locks.setdefault(user, asyncio.Lock()):
-            state, seen, cards = deepcopy(self.subjects.get(user, (Subject(), {}, {})))
-            yield MemoryTransaction(state, seen, cards)
-            self.subjects[user] = state, seen, cards
+            state, seen, cards, attempts = deepcopy(
+                self.subjects.get(user, (Subject(), {}, {}, {}))
+            )
+            tx = MemoryTransaction(state, seen, cards, attempts, self.commit_fault)
+            yield tx
+            self.subjects[user] = state, seen, cards, attempts
+            if tx.inserted and self.commit_fault == "after":
+                raise StorageUnavailable
 
 
 class TestModel:
@@ -95,6 +116,9 @@ class TestChat:
         return next(message for message in reversed(self.messages) if message[0] == user)
 
 
+TEST_KEY = b"local-test-fixture-key"
+
+
 class Session:
     def __init__(self):
         self.store = MemoryStore()
@@ -110,7 +134,7 @@ class Session:
             self.model,
             self.chat,
             lambda text: text != "denied",
-            b"local-test-fixture-key",
+            TEST_KEY,
             lambda: self.now,
         )
 
@@ -129,11 +153,14 @@ class Session:
     async def press(self, label, user=1):
         await self.diary.handle(self.callback(label, user))
 
+    def subject(self, user):
+        return subject_key(user, TEST_KEY)
+
     def state(self, user=1):
-        return self.store.subjects[user][0]
+        return self.store.subjects[self.subject(user)][0]
 
     def cards(self, user=1):
-        return self.store.subjects[user][2]
+        return self.store.subjects[self.subject(user)][2]
 
 
 @pytest.fixture

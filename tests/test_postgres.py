@@ -52,30 +52,30 @@ async def test_pg_migration_concurrency_restart_and_scoping(session, postgres):
     store = PostgresStore(postgres, 60, 1000)
     await store.open()
     try:
-        async with store.transaction(1) as tx:
+        async with store.transaction(session.subject(1)) as tx:
             assert tx.state.last_result == "saved"
             assert tx.state.draft is None
             cursor = await tx.connection.execute("SELECT subject_id, fields FROM cbt.card")
             assert await cursor.fetchall() == [
                 (
-                    1,
+                    session.subject(1),
                     {"С": ["Автобус уехал."], "М": ["Опоздаю."], "Э": ["Досада."], "Р": ["Замер."]},
                 ),
             ]
-        async with store.transaction(2) as tx:
+        async with store.transaction(session.subject(2)) as tx:
             assert tx.state.last_saved is None
             assert tx.state.draft.fields == {"С": ["Пошёл дождь."]}
     finally:
         await store.close()
 
 
-async def test_pg_global_budget_is_shared(postgres):
+async def test_pg_global_budget_is_shared(session, postgres):
     store = PostgresStore(postgres, 1, 1)
     await store.open()
     try:
 
         async def reserve(subject):
-            async with store.transaction(subject) as tx:
+            async with store.transaction(session.subject(subject)) as tx:
                 return await tx.reserve_call("safety")
 
         result = await asyncio.gather(reserve(1), reserve(2))

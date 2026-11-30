@@ -39,7 +39,7 @@ async def test_labeled_input_partial_and_cancel(session):
     assert session.state().draft.version == old
     await session.say("М: Придётся ждать. Э: Тревога.")
     assert session.state().draft.fields["Э"] == ["Досада."]
-    assert session.state().draft.conflicts["М"] == "Придётся ждать."
+    assert session.state().draft.conflicts["М"] == ["Придётся ждать."]
     await session.press("Оставить М")
     await session.press("Оставить Э")
     await session.say("добавить М: План изменится.")
@@ -171,3 +171,156 @@ async def test_db_failure_before_registration_calls_no_provider(session):
     with pytest.raises(StorageUnavailable):
         await session.say("Начать запись. " + CARD)
     assert not session.model.safety_seen
+
+
+@pytest.mark.parametrize("fault", ["before", "after"])
+async def test_save_uncertain_reconciles_original_attempt(session, fault):
+    await session.say("Начать запись. " + CARD)
+    save = session.callback("Сохранить")
+    d = session.state().draft
+    attempt = f"{d.episode}:{d.version}"
+    session.store.commit_fault = fault
+    await session.diary.handle(save)
+    assert "неизвестен" in session.chat.latest()[2]
+    if fault == "before":
+        assert session.state().saving.uncertain
+        assert not session.cards()
+    else:
+        assert list(session.cards()) == [attempt]
+    session.store.commit_fault = None
+    session.restart()
+    await session.press("Проверить запись")
+    if fault == "before":
+        assert not session.state().saving
+        assert not session.cards()
+        await session.say("итог")
+        await session.press("Сохранить")
+    assert list(session.cards()) == [attempt]
+    assert session.state().last_result == "saved"
+
+
+async def test_expired_safety_claim_cannot_close_after_retry(session):
+    await session.say("Начать запись")
+    old_result = asyncio.get_running_loop().create_future()
+    session.model.safety_results["input"] = old_result
+    primary = asyncio.create_task(session.say("input"))
+    await asyncio.sleep(0)
+    assert session.state().safety == "pending"
+    session.now += 31
+    session.restart()
+    await session.say("/status")
+    assert session.state().safety == "unknown"
+    session.model.safety_results["input"] = True
+    await session.press("Повторить проверку")
+    old_result.set_result(False)
+    await primary
+    assert session.state().safety == "halted"
+    assert session.model.ordinary_seen == []
+
+
+async def test_restart_retries_content_without_replaying_start(session):
+    waiting = asyncio.get_running_loop().create_future()
+    session.model.ordinary_result = waiting
+    primary = asyncio.create_task(session.say("Начать запись. Автобус уехал."))
+    await asyncio.sleep(0)
+    assert session.state().draft
+    episode = session.state().draft.episode
+    primary.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await primary
+    session.now += 31
+    session.restart()
+    session.model.ordinary_result = None
+    await session.say("/status")
+    await session.press("Повторить обработку")
+    assert session.state().draft.episode == episode
+    assert session.state().draft.fields == {"С": ["Автобус уехал."]}
+    assert [call[0] for call in session.model.ordinary_seen] == ["Автобус уехал."] * 2
+
+
+async def test_only_fully_displayed_candidate_can_be_accepted(session):
+    await session.say("Начать запись. " + CARD)
+    candidate = "А" * 200 + "Конец подтверждаемого текста."
+    await session.say(f"М: {candidate} Э: Раздражение.")
+    assert candidate in session.chat.latest()[2]
+    assert "Принять Э" not in session.chat.latest()[3]
+    await session.press("Принять М")
+    assert session.state().draft.fields["М"] == [candidate]
+    assert "Раздражение." in session.chat.latest()[2]
+
+
+async def test_whitespace_edit_does_not_enable_save(session):
+    await session.say("Начать запись")
+    await session.say("заменить С:        ")
+    assert not session.state().draft.has_situation
+    await session.press("Показать карточку")
+    assert "Сохранить" not in session.chat.latest()[3]
+    assert not session.cards()
+
+
+async def test_quoted_colleague_is_not_the_users_thought(session):
+    await session.say("Начать запись. С: Автобус уехал.")
+    text = "Коллега сказал «Я опоздаю»"
+    quote = "Я опоздаю"
+    start = text.index(quote)
+    session.model.ordinary_result = Extraction.model_validate(
+        {
+            "verdict": "clear",
+            "spans": [{"field": "М", "start": start, "end": start + len(quote), "quote": quote}],
+        }
+    )
+    await session.say(text)
+    assert "М" not in session.state().draft.fields
+    assert "Какая мысль" in session.chat.latest()[2]
+
+
+async def test_halted_can_reconcile_failed_save_and_exit_without_llm(session):
+    await session.say("Начать запись. " + CARD)
+    session.store.commit_fault = "before"
+    await session.press("Сохранить")
+    session.store.commit_fault = None
+    session.model.safety_results["controlled positive"] = True
+    await session.say("controlled positive")
+    await session.press("Проверить запись")
+    assert "не сохранила карточку" in session.chat.latest()[2]
+    assert not session.state().saving
+    before = list(session.model.safety_seen)
+    await session.press("Выход")
+    assert session.state().safety == "halted"
+    assert session.model.safety_seen == before
+
+
+async def test_explicit_related_field_does_not_repeat_question(session):
+    await session.say("Начать запись")
+    situation = "До вечера не было ответа на сообщение."
+    thought = "Меня игнорируют"
+    text = f"{situation} «{thought}» — моя мысль"
+    start = text.index(thought)
+    session.model.ordinary_result = Extraction.model_validate(
+        {
+            "verdict": "clear",
+            "spans": [
+                {"field": "С", "start": 0, "end": len(situation), "quote": situation},
+                {"field": "М", "start": start, "end": start + len(thought), "quote": thought},
+            ],
+        }
+    )
+    await session.say(text)
+    assert session.state().draft.fields == {"С": [situation], "М": [thought]}
+    assert "Какую эмоцию" in session.chat.latest()[2]
+
+
+async def test_old_status_button_cannot_reconcile_new_episode(session):
+    await session.say("Начать запись. " + CARD)
+    session.store.commit_fault = "after"
+    await session.press("Сохранить")
+    status_a = session.callback("Проверить запись")
+    session.store.commit_fault = None
+    await session.say("Начать запись. " + CARD)
+    session.store.commit_fault = "before"
+    await session.press("Сохранить")
+    pending_b = session.state().saving
+    await session.diary.handle(status_a)
+    assert session.state().saving == pending_b
+    assert session.chat.latest()[2] == "Проверенная запись сохранена."
+    assert len(session.cards()) == 1

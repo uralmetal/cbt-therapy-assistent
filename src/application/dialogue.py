@@ -1,6 +1,14 @@
 import re
 
-from src.domain.dialogue import FIELDS, QUESTIONS, START, Draft, apply_labeled, labeled_fields
+from src.domain.dialogue import (
+    FIELDS,
+    QUESTIONS,
+    START,
+    Draft,
+    apply_labeled,
+    clearly_ambiguous,
+    labeled_fields,
+)
 
 SAVE_WORDS = {"да", "сохрани", "сохранить", "сохрани запись", "подтверждаю", "пока не сохраняй"}
 EDIT = re.compile(
@@ -48,7 +56,7 @@ def route_text(state, text, new_episode):
                 return "Укажите точный текст фрагмента для удаления.", None
             else:
                 values = [current for current in values if current != value]
-        elif not value:
+        elif not value or not value.strip():
             return "После двоеточия укажите новый текст.", None
         elif operation == "добавить":
             values = [*values, value]
@@ -64,6 +72,9 @@ def route_text(state, text, new_episode):
     except ValueError:
         return "Уточните разметку. Укажите каждое поле один раз.", None
     if fields is not None:
+        for field, value in fields.items():
+            if clearly_ambiguous(value, field):
+                return QUESTIONS[field], None
         if not apply_labeled(draft, fields):
             return (
                 "Уточните, относится ли ситуация к текущему эпизоду, или выберите правку С.",
@@ -118,24 +129,20 @@ def reply_for(state, notice=None, mode=None):
         draft.review = True
         text = [notice, draft.snapshot()]
         if draft.conflicts:
+            field, values = next(iter(draft.conflicts.items()))
             text.append(
-                "Предложенные изменения\n"
-                + "\n".join(
-                    f"{key}: {value[:120]}{'…' if len(value) > 120 else ''}"
-                    for key, value in draft.conflicts.items()
-                )
+                f"Заменить текущее значение поля {field} на предложенное?\n" + " • ".join(values)
             )
-            for field in draft.conflicts:
-                actions.extend(
-                    [
-                        (f"Принять {field}", f"accept_{FIELDS.index(field)}"),
-                        (f"Оставить {field}", f"keep_{FIELDS.index(field)}"),
-                    ]
-                )
+            actions.extend(
+                [
+                    (f"Принять {field}", f"accept_{FIELDS.index(field)}"),
+                    (f"Оставить {field}", f"keep_{FIELDS.index(field)}"),
+                ]
+            )
         actions += [(f"Правка {field}", f"edit_{FIELDS.index(field)}") for field in FIELDS]
-        if draft.fields.get("С") and not state.ordinary_input and not draft.conflicts:
+        if draft.has_situation and not state.ordinary_input and not draft.conflicts:
             actions.insert(0, ("Сохранить", "save"))
-        if not draft.fields.get("С"):
+        if not draft.has_situation:
             text.append(QUESTIONS["С"])
         return "\n\n".join(filter(None, text)), actions
     field = draft.next_field

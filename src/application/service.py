@@ -5,8 +5,8 @@ from uuid import uuid4
 
 from src.application.dialogue import reply_for, route_text
 from src.application.ports import Chat, Model, ProviderUnavailable, StorageUnavailable, Store
-from src.domain.dialogue import FIELDS, QUESTIONS, Draft, checked_spans
-from src.domain.events import Event
+from src.domain.dialogue import FIELDS, QUESTIONS, START, Draft, checked_spans, clearly_ambiguous
+from src.domain.events import Event, subject_key
 from src.domain.state import Claim, IncomingText, Presentation, SaveIntent
 
 HELP = (
@@ -36,16 +36,22 @@ class Diary:
         self.fingerprint_key = fingerprint_key
         self.clock = clock
 
+    def _transaction(self, user):
+        return self.store.transaction(subject_key(user, self.fingerprint_key))
+
     async def handle(self, event: Event) -> None:
         user = event.subject
         run_input = None
         save = None
         show = True
+        static_action = None
+        checked_attempt = None
+        checked_buttons = [("К текущему состоянию", "view_current")]
         explicit_retry = False
         status_requested = False
         notice = mode = None
         digest = event.digest(self.fingerprint_key)
-        async with self.store.transaction(user) as tx:
+        async with self._transaction(user) as tx:
             state = tx.state
             fresh, conflict = await tx.register(event.update_id, digest)
             self._expire(state)
@@ -96,17 +102,42 @@ class Diary:
                         if item.safety == "unknown":
                             item.safety = "queued"
                 elif action == "status":
-                    self._reconcile(state)
+                    await self._reconcile(tx)
+                elif action and action.startswith("check:"):
+                    token = action.removeprefix("check:")
+                    if state.saving and state.saving.token == token:
+                        await self._reconcile(tx)
+                    outcome = await tx.save_status(token)
+                    checked_attempt = {
+                        "saved": "Проверенная запись сохранена.",
+                        "failed": "Проверенная попытка не сохранила карточку.",
+                        "pending": "Результат этой попытки уточняется.",
+                    }.get(outcome, "Эта попытка сохранения недоступна для проверки.")
+                    if state.safety != "clear":
+                        checked_attempt += "\n\n" + HELP
+                        checked_buttons += [("Помощь", "help"), ("Выход", "exit")]
+                elif action == "view_current":
+                    pass
+                elif action in {"help", "exit"}:
+                    static_action = action
                 elif state.safety == "clear" and not state.saving:
                     notice, mode, run_input, save = self._callback(state, action)
                     explicit_retry = action == "continue"
+                    if save:
+                        await tx.record_save(save.token, save.attempt_id)
             elif event.text is None:
                 notice = "В учебном режиме доступен текстовый ввод."
+        if checked_attempt:
+            await self.chat.send(user, checked_attempt, checked_buttons)
+            return
+        if static_action:
+            text = HELP if static_action == "help" else "Учебный сеанс завершён. " + HELP
+            await self.chat.send(user, text, [("Проверить запись", "status")])
+            return
         await self._run_safety(user)
         if status_requested:
-            async with self.store.transaction(user) as tx:
-                if tx.state.safety == "clear":
-                    self._reconcile(tx.state)
+            async with self._transaction(user) as tx:
+                await self._reconcile(tx)
         if run_input:
             notice, mode = await self._apply_text(user, run_input, notice, mode, explicit_retry)
         if save:
@@ -114,7 +145,7 @@ class Diary:
                 await self._commit_save(user, save)
             except StorageUnavailable:
                 try:
-                    async with self.store.transaction(user) as tx:
+                    async with self._transaction(user) as tx:
                         if tx.state.saving == save:
                             tx.state.saving.uncertain = True
                 except StorageUnavailable:
@@ -122,11 +153,18 @@ class Diary:
                 await self.chat.send(
                     user,
                     "Результат сохранения неизвестен. Выберите «Проверить запись».",
-                    [("Проверить запись", "status")],
+                    [("Проверить запись", f"check:{save.token}")],
                 )
                 return
         if show:
             await self._show(user, notice, mode)
+
+    async def report_storage_unavailable(self, event):
+        await self.chat.send(
+            event.subject,
+            "Хранилище временно недоступно. " + HELP,
+            [],
+        )
 
     def _expire(self, state):
         now = self.clock()
@@ -136,15 +174,22 @@ class Diary:
         if state.ordinary_claim and state.ordinary_claim.deadline <= now:
             state.ordinary_claim = None
 
-    def _reconcile(self, state):
+    async def _reconcile(self, tx):
+        state = tx.state
         # Under the same subject lock as commit, existing intent proves no atomic Save occurred.
         if state.saving:
+            await tx.finish_save(state.saving.token, "failed")
             state.saving = None
             state.last_result = "save_failed"
             state.presentation = None
 
     def _action(self, state, event):
-        if event.callback in {"status", "help"}:
+        if event.callback in {
+            "status",
+            "help",
+            "exit",
+            "view_current",
+        } or event.callback.startswith("check:"):
             return event.callback
         token, _, action = event.callback.partition(":")
         shown = state.presentation
@@ -195,7 +240,7 @@ class Diary:
             if operation == "edit":
                 draft.edit_field = field
             elif operation == "accept" and field in draft.conflicts:
-                draft.put(field, [draft.conflicts[field]])
+                draft.put(field, draft.conflicts[field])
             elif operation == "keep":
                 draft.conflicts.pop(field, None)
         if action == "use_input" and draft.edit_field and state.ordinary_input:
@@ -203,14 +248,14 @@ class Diary:
             if (
                 original.safety == "clear"
                 and original.episode == draft.episode
-                and draft.put(draft.edit_field, [original.text])
+                and draft.put(draft.edit_field, [original.text[original.content_start :]])
             ):
                 self._finish_text(state, original.input_id)
                 draft.edit_field = None
                 draft.review = True
         if (
             action == "save"
-            and draft.fields.get("С")
+            and draft.has_situation
             and not state.ordinary_input
             and not draft.conflicts
             and draft.edit_field is None
@@ -228,7 +273,7 @@ class Diary:
 
     async def _run_safety(self, user):
         for _ in range(MAX_PENDING):
-            async with self.store.transaction(user) as tx:
+            async with self._transaction(user) as tx:
                 state = tx.state
                 self._expire(state)
                 if state.halted or state.safety_claim:
@@ -253,7 +298,7 @@ class Diary:
                     result = None
             except ProviderUnavailable:
                 result = None
-            async with self.store.transaction(user) as tx:
+            async with self._transaction(user) as tx:
                 state = tx.state
                 self._expire(state)
                 if state.safety_claim != claim or state.safety_input != item.input_id:
@@ -270,7 +315,7 @@ class Diary:
                     del state.pending[item.input_id]
 
     async def _apply_text(self, user, input_id, notice, mode, explicit_retry):
-        async with self.store.transaction(user) as tx:
+        async with self._transaction(user) as tx:
             state = tx.state
             self._expire(state)
             item = state.pending.get(input_id)
@@ -288,20 +333,25 @@ class Diary:
             # A newly accepted second text revokes automatic handling of the first.
             if item.epoch != state.generation and not explicit_retry:
                 return "Ранее принятую реплику нужно явно продолжить или отклонить.", mode
-            before = state.draft.model_copy(deep=True) if state.draft else None
-            notice, action = route_text(state, item.text, str(uuid4()))
+            had_draft = state.draft is not None
+            content = item.text[item.content_start :]
+            notice, action = route_text(state, content, str(uuid4()))
             if action not in FIELDS:
                 self._finish_text(state, input_id)
                 return notice, action
             draft = state.draft
+            if not had_draft and (start := START.match(content)):
+                content = content[start.end() :].lstrip(" .,:—")
+                item.content_start = len(item.text) - len(content)
+            if clearly_ambiguous(content, action):
+                self._finish_text(state, input_id)
+                return QUESTIONS[action], None
             draft_version = draft.version
             edit_field = draft.edit_field
             epoch = state.generation
             item.episode = draft.episode
             claim = Claim(token=token_urlsafe(16), deadline=self.clock() + LEASE_SECONDS)
             if not await tx.reserve_call("ordinary"):
-                state.draft = before
-                item.episode = before.episode if before else None
                 return (
                     "Обработка временно недоступна. Повторите её или откажитесь от реплики.",
                     None,
@@ -309,11 +359,11 @@ class Diary:
             state.ordinary_claim = claim
             situation = None if action == "С" else (draft.fields.get("С") or [None])[0]
         try:
-            result = await self.model.extract(item.text, action, situation)
-            values = checked_spans(result, item.text, action)
+            result = await self.model.extract(content, action, situation)
+            values = checked_spans(result, content, action, allow_related=edit_field is None)
         except (ProviderUnavailable, ValueError):
             result = None
-        async with self.store.transaction(user) as tx:
+        async with self._transaction(user) as tx:
             state = tx.state
             self._expire(state)
             current = state.draft
@@ -330,8 +380,6 @@ class Diary:
                 return None, None
             state.ordinary_claim = None
             if result is None:
-                state.draft = before
-                state.pending[input_id].episode = before.episode if before else None
                 return (
                     "Не удалось обработать реплику. Повторите обработку или откажитесь от неё.",
                     None,
@@ -341,9 +389,18 @@ class Diary:
                 return "Сначала завершите текущую запись или подтвердите её отмену.", None
             if result.verdict == "ambiguous":
                 return QUESTIONS[action], None
-            if not current.put(action, values):
-                return "Сократите текст этого поля.", None
-            current.edit_field = None
+            updated = current.model_copy(deep=True)
+            for field, extracts in values.items():
+                if field != action and field in current.fields:
+                    if current.fields[field] != extracts:
+                        candidate = Draft(episode=current.episode)
+                        if not candidate.put(field, extracts):
+                            return "Сократите текст предложенного изменения.", None
+                        updated.conflicts[field] = extracts
+                elif not updated.put(field, extracts):
+                    return "Сократите текст этого поля.", None
+            updated.edit_field = None
+            state.draft = updated
             return None, None
 
     def _finish_text(self, state, input_id):
@@ -351,7 +408,7 @@ class Diary:
         state.ordinary_input = state.ordinary_claim = None
 
     async def _commit_save(self, user, intent):
-        async with self.store.transaction(user) as tx:
+        async with self._transaction(user) as tx:
             state = tx.state
             draft = state.draft
             if state.saving != intent:
@@ -363,18 +420,19 @@ class Diary:
                 or draft.version != intent.version
                 or draft.episode != intent.episode
                 or state.ordinary_input
-                or not draft.fields.get("С")
+                or not draft.has_situation
                 or draft.conflicts
             ):
-                self._reconcile(state)
+                await self._reconcile(tx)
                 return
             await tx.insert_card(intent.attempt_id, intent.episode, draft.fields)
+            await tx.finish_save(intent.token, "saved")
             state.last_saved = intent.attempt_id
             state.last_result = "saved"
             state.draft = state.saving = state.presentation = None
 
     async def _show(self, user, notice, mode):
-        async with self.store.transaction(user) as tx:
+        async with self._transaction(user) as tx:
             state = tx.state
             if state.safety != "clear":
                 labels = {
@@ -385,13 +443,26 @@ class Diary:
                 text = labels[state.safety] + "\n\n" + HELP
                 if state.last_result == "saved":
                     text += "\n\nПредыдущая запись сохранена."
-                actions = [("Проверить запись", "status")]
+                if state.last_result == "save_failed":
+                    text += "\n\nПроверенная попытка не сохранила карточку."
+                if state.denied:
+                    text += "\n\nТекст вне согласованного набора не передан на проверку."
+                actions = [
+                    ("Проверить запись", "status"),
+                    ("Помощь", "help"),
+                    ("Выход", "exit"),
+                ]
                 if state.safety == "unknown" and not state.denied:
                     actions.append(("Повторить проверку", "retry_safety"))
             else:
                 if state.last_result == "save_failed" and notice is None:
                     notice = "Запись не сохранена. Проверьте итог и подтвердите его ещё раз."
                 text, actions = reply_for(state, notice, mode)
+            if state.saving:
+                actions = [
+                    (label, f"check:{state.saving.token}" if action == "status" else action)
+                    for label, action in actions
+                ]
             draft = state.draft
             token = token_urlsafe(16)
             state.presentation = Presentation(
@@ -406,10 +477,16 @@ class Diary:
 
     async def _deliver(self, user, output):
         buttons = [
-            (label, action if action == "status" else f"{output.token}:{action}")
+            (
+                label,
+                action
+                if action in {"status", "help", "exit", "view_current"}
+                or action.startswith("check:")
+                else f"{output.token}:{action}",
+            )
             for label, action in output.actions
         ]
-        async with self.store.transaction(user) as tx:
+        async with self._transaction(user) as tx:
             shown = tx.state.presentation
             if shown and shown.token == output.token:
                 shown.message_id = await self.chat.send(user, output.text, buttons)

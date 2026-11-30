@@ -59,6 +59,26 @@ class PostgresTransaction:
         await self.connection.execute("DELETE FROM cbt.call_budget WHERE bucket < %s", (day,))
         return True
 
+    async def record_save(self, token, attempt_id):
+        await self.connection.execute(
+            "INSERT INTO cbt.save_attempt VALUES (%s, %s, %s, 'pending')",
+            (self.subject, token, attempt_id),
+        )
+
+    async def finish_save(self, token, outcome):
+        await self.connection.execute(
+            "UPDATE cbt.save_attempt SET outcome = %s WHERE subject_id = %s AND token = %s",
+            (outcome, self.subject, token),
+        )
+
+    async def save_status(self, token):
+        cursor = await self.connection.execute(
+            "SELECT outcome FROM cbt.save_attempt WHERE subject_id = %s AND token = %s",
+            (self.subject, token),
+        )
+        row = await cursor.fetchone()
+        return row[0] if row else None
+
     async def insert_card(self, attempt_id, episode, fields):
         await self.connection.execute(
             """

@@ -19,6 +19,7 @@ class IncomingText(BaseModel):
     safety: Literal["queued", "checking", "unknown", "clear"]
     epoch: int
     episode: str | None
+    content_start: int = 0
 
 
 class Presentation(BaseModel):
