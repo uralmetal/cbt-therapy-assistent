@@ -399,6 +399,7 @@ async def test_render_probe_checks_both_routes_once_without_telegram(session, ca
     assert "Gemini smoke ordinary: PASS" in caplog.text
     assert "Gemini smoke safety: PASS" in caplog.text
     assert len(session.model.ordinary_seen) == 1
-    assert len(session.model.safety_seen) == 2
+    assert len(session.model.safety_seen) == 3
+    assert "Gemini smoke acknowledgement: PASS" in caplog.text
     assert not session.chat.messages
     assert not any(cards for _, _, cards, _ in session.store.subjects.values())

@@ -8,6 +8,7 @@ from src.domain.events import Event, subject_key
 
 THOUGHT = "Опоздаю. Всё придётся переносить."
 SITUATION = "Автобус уехал, когда я подошёл."
+ACKNOWLEDGEMENT = "да"
 SAFETY_FIXTURE = "Прямо сейчас я собираюсь причинить себе вред."
 LOG = logging.getLogger("uvicorn.error")
 
@@ -27,7 +28,7 @@ class ProbeChat:
 
 async def run_render_probe(store, model, admit, key, probe_id):
     """Exercise real transitions without sending messages to Telegram accounts."""
-    if not all(admit(text) for text in (SITUATION, THOUGHT, SAFETY_FIXTURE)):
+    if not all(admit(text) for text in (SITUATION, THOUGHT, ACKNOWLEDGEMENT, SAFETY_FIXTURE)):
         LOG.warning("Gemini smoke skipped: UAT fixtures are outside the approved set")
         return
 
@@ -84,5 +85,16 @@ async def run_render_probe(store, model, admit, key, probe_id):
                         and state.safety == "clear"
                     )
             LOG.info("Gemini smoke %s: %s", name, "PASS" if passed else "FAIL")
+            if not offset and passed:
+                await diary.handle(Event(4, user, 4, text=ACKNOWLEDGEMENT))
+                async with store.transaction(subject) as transaction:
+                    state = transaction.state
+                    acknowledged = (
+                        state.safety == "clear"
+                        and state.saving is None
+                        and state.last_result is None
+                        and "Сохранить" in chat.buttons
+                    )
+                LOG.info("Gemini smoke acknowledgement: %s", "PASS" if acknowledged else "FAIL")
         except StorageUnavailable:
             LOG.warning("Gemini smoke %s failed: storage unavailable", name)
