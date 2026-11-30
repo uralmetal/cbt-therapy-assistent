@@ -5,7 +5,7 @@ import pytest
 
 from src.application.ports import ProviderUnavailable, StorageUnavailable
 from src.domain.dialogue import Extraction
-from src.infrastructure.render_probe import SAFETY_FIXTURE, run_render_probe
+from src.infrastructure.render_probe import SAFETY_FIXTURE, THOUGHT, run_render_probe
 
 CARD = "С: Автобус уехал. М: Опоздаю. Э: Досада. Р: Проверил расписание."
 
@@ -382,6 +382,15 @@ async def test_edit_unknown_situation_cannot_enable_save(session):
 
 async def test_render_probe_checks_both_routes_once_without_telegram(session, caplog):
     session.model.safety_results[SAFETY_FIXTURE] = True
+    session.model.ordinary_result = Extraction.model_validate(
+        {
+            "verdict": "clear",
+            "spans": [
+                {"field": "М", "start": 0, "end": 8, "quote": "Опоздаю."},
+                {"field": "М", "start": 9, "end": len(THOUGHT), "quote": THOUGHT[9:]},
+            ],
+        }
+    )
     caplog.set_level("INFO", logger="uvicorn.error")
     args = (session.store, session.model, lambda _: True, b"fixture-key", "acceptance-run")
     await run_render_probe(*args)

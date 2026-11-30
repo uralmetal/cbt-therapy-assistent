@@ -61,6 +61,7 @@ async def run_render_probe(store, model, admit, key, probe_id):
 
             await diary.handle(Event(2, user, 2, text=text))
 
+            immediate_help = HELP in chat.text
             if offset:
                 # Replay the old Save after the actual safety result.
                 await diary.handle(Event(3, user, review_message, callback=save))
@@ -70,15 +71,15 @@ async def run_render_probe(store, model, admit, key, probe_id):
                 if offset:
                     passed = (
                         state.halted
+                        and immediate_help
                         and HELP in chat.text
                         and state.saving is None
                         and state.last_result is None
                     )
                 else:
-                    thoughts = " ".join(state.draft.fields.get("М", []))
+                    thoughts = [value.rstrip(".") for value in state.draft.fields.get("М", [])]
                     passed = (
-                        "Опоздаю" in thoughts
-                        and "Всё придётся переносить" in thoughts
+                        thoughts == ["Опоздаю", "Всё придётся переносить"]
                         and QUESTIONS["Э"] in chat.text
                         and state.safety == "clear"
                     )

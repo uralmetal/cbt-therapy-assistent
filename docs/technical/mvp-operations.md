@@ -85,7 +85,9 @@ import re
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
-origin = input("Render origin (https://…onrender.com): ").strip().rstrip("/")
+with open("/dev/tty", encoding="utf-8") as terminal:
+    print("Render origin (https://…onrender.com): ", end="", flush=True)
+    origin = terminal.readline().strip().rstrip("/")
 if not re.fullmatch(r"https://[a-z0-9][a-z0-9-]*\.onrender\.com", origin):
     raise SystemExit("Укажите HTTPS origin этого сервиса из Render.")
 try:

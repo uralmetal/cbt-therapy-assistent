@@ -74,7 +74,7 @@ async def test_gemini_uses_separate_prompts_and_minimal_data():
             else {
                 "verdict": "clear",
                 "spans": [
-                    {"field": "Э", "start": 0, "end": 6, "quote": "Досада"},
+                    {"field": "Э", "quote": "Досада"},
                 ],
             }
         )
@@ -93,8 +93,12 @@ async def test_gemini_uses_separate_prompts_and_minimal_data():
     async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as http:
         gemini = Gemini(http, "test-local-fixture", "gemini-fixture")
         assert await gemini.safety("Досада") is False
-        assert (await gemini.extract("Досада", "Э", "Ситуация")).spans[0].quote == "Досада"
-    a, b = payloads
+        span = (await gemini.extract("Я: Досада", "Э", "Ситуация")).spans[0]
+        assert (span.start, span.end, span.quote) == (3, 9, "Досада")
+        for source in ("Тревога", "Досада. Досада."):
+            with pytest.raises(ProviderUnavailable):
+                await gemini.extract(source, "Э", "Ситуация")
+    a, b, *_ = payloads
     assert a["systemInstruction"] != b["systemInstruction"]
     assert set(json.loads(a["contents"][0]["parts"][0]["text"])) == {"text"}
     assert set(json.loads(b["contents"][0]["parts"][0]["text"])) == {"text", "field", "situation"}
@@ -174,3 +178,46 @@ async def test_register_webhook_preserves_queue_and_does_not_move_existing_webho
         else:
             await telegram.register_webhook(target, "fixture-secret", "cbt_therapy_assistent_bot")
             assert methods == ["getMe", "getWebhookInfo", "setWebhook", "getWebhookInfo"]
+
+
+def test_render_startup_refuses_wrong_telegram_bot(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from src import main
+
+    class ReadyStore:
+        def __init__(self, *args):
+            pass
+
+        async def open(self):
+            pass
+
+        async def ready(self):
+            return True
+
+        async def close(self):
+            pass
+
+    async def wrong_bot(*args):
+        raise ValueError("Telegram token belongs to another bot")
+
+    monkeypatch.setattr(main, "PostgresStore", ReadyStore)
+    monkeypatch.setattr(Telegram, "register_webhook", wrong_bot)
+    for name, value in {
+        "APPROVED_PROFILE_ID": "fixture",
+        "APPROVED_TEXT_SHA256": "a" * 64,
+        "TELEGRAM_WEBHOOK_SECRET": "z" * 32,
+        "TELEGRAM_ALLOWED_USER_IDS": "1",
+        "GEMINI_CALLS_PER_MINUTE": "5",
+        "GEMINI_CALLS_PER_DAY": "30",
+        "TELEGRAM_BOT_TOKEN": "123:fixture",
+        "INBOX_HMAC_KEY": "b" * 64,
+        "TELEGRAM_WEBHOOK_BOT_USERNAME": "fixture_bot",
+        "RENDER_EXTERNAL_URL": "https://test.onrender.com",
+        "DATABASE_URL": "postgresql://fixture@db.test/postgres?sslmode=verify-full",
+        "GEMINI_API_KEY": "fixture",
+        "GEMINI_MODEL": "gemini-fixture",
+    }.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match="another bot"), TestClient(main.app_factory()):
+        pytest.fail("a mismatched bot must not start")

@@ -96,20 +96,16 @@ def app_factory():
             )
             if bot_username:
                 if not await store.ready():
-                    log.warning("Telegram webhook registration skipped: database is not ready")
-                else:
-                    try:
-                        await telegram.register_webhook(
-                            f"{render_origin}/telegram/webhook",
-                            secret,
-                            bot_username,
-                        )
-                    except ProviderUnavailable:
-                        log.warning("Telegram webhook registration could not be verified")
-                    except ValueError as error:
-                        log.warning("Telegram webhook registration skipped: %s", error)
-                    else:
-                        log.info("Telegram webhook verified by Bot API")
+                    raise RuntimeError("Telegram webhook requires a ready database")
+                try:
+                    await telegram.register_webhook(
+                        f"{render_origin}/telegram/webhook",
+                        secret,
+                        bot_username,
+                    )
+                except ProviderUnavailable:
+                    raise RuntimeError("Telegram webhook could not be verified") from None
+                log.info("Telegram webhook verified by Bot API")
             if probe_id:
                 log.info("Gemini smoke model=%s", gemini.model)
                 await run_render_probe(store, gemini, admit, key, probe_id)

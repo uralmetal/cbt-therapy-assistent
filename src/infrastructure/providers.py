@@ -2,18 +2,30 @@ import json
 import logging
 import re
 from pathlib import Path
+from typing import Annotated, Literal
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, StringConstraints
 
 from src.application.ports import ProviderUnavailable
-from src.domain.dialogue import Extraction
+from src.domain.dialogue import MAX_FIELD, Extraction, SmerField, Span
 
+LOG = logging.getLogger("uvicorn.error")
 PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
 
 
 class SafetyResult(BaseModel, extra="forbid", strict=True):
     threat: bool | None
+
+
+class QuotedField(BaseModel, extra="forbid", strict=True):
+    field: SmerField
+    quote: Annotated[str, StringConstraints(min_length=1, max_length=MAX_FIELD)]
+
+
+class ExtractionResponse(BaseModel, extra="forbid", strict=True):
+    verdict: Literal["clear", "ambiguous", "other_episode"]
+    spans: list[QuotedField] = Field(max_length=8)
 
 
 class Gemini:
@@ -36,11 +48,26 @@ class Gemini:
         return result.threat
 
     async def extract(self, text, field, situation):
-        return await self._generate(
+        result = await self._generate(
             self.extract_prompt,
             {"text": text, "field": field, "situation": situation},
-            Extraction,
+            ExtractionResponse,
         )
+        spans = []
+        for item in result.spans:
+            start = text.find(item.quote)
+            if start < 0 or text.find(item.quote, start + 1) >= 0:
+                LOG.warning("Gemini extraction rejected: quote source missing or ambiguous")
+                raise ProviderUnavailable
+            spans.append(
+                Span(
+                    field=item.field,
+                    start=start,
+                    end=start + len(item.quote),
+                    quote=item.quote,
+                )
+            )
+        return Extraction(verdict=result.verdict, spans=spans)
 
     async def _generate(self, prompt, data, schema):
         import asyncio
@@ -50,6 +77,7 @@ class Gemini:
                 response = await self.http.post(
                     self.url,
                     headers={"x-goog-api-key": self.key},
+                    timeout=httpx.Timeout(12, connect=4),
                     json={
                         "systemInstruction": {"parts": [{"text": prompt}]},
                         "contents": [
@@ -76,21 +104,17 @@ class Gemini:
                     raise ProviderUnavailable
                 return schema.model_validate_json(answer)
         except httpx.HTTPStatusError as error:
-            logging.getLogger("uvicorn.error").warning(
+            LOG.warning(
                 "Gemini API rejected model %s with HTTP %s",
                 self.model,
                 error.response.status_code,
             )
             raise ProviderUnavailable from None
-        except (
-            httpx.HTTPError,
-            TimeoutError,
-            KeyError,
-            ValueError,
-            TypeError,
-            AttributeError,
-            ValidationError,
-        ):
+        except (httpx.TimeoutException, TimeoutError):
+            LOG.warning("Gemini %s timed out", schema.__name__)
+            raise ProviderUnavailable from None
+        except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError):
+            LOG.warning("Gemini %s returned no usable response", schema.__name__)
             raise ProviderUnavailable from None
 
 
