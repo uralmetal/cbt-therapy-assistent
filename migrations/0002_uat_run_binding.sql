@@ -1,3 +1,6 @@
+-- Serialize backfill and trigger installation with writers from the old release.
+LOCK TABLE cbt.subject IN SHARE ROW EXCLUSIVE MODE;
+
 CREATE TABLE cbt.uat_run_binding (
     source_subject_id text PRIMARY KEY REFERENCES cbt.subject,
     destination_subject_id text NOT NULL UNIQUE
