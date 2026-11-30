@@ -301,3 +301,51 @@ async def test_pg_halted_review_rejects_stale_save_and_new_record_after_restart(
             assert await cursor.fetchone() == (0, 0)
     finally:
         await second.close()
+
+
+async def test_same_account_rehearsal_requires_operator_and_preserves_halted_run(session, postgres):
+    from src.application.service import Diary
+
+    store = PostgresStore(postgres, 60, 1000)
+    await store.open()
+    source, closed, rehearsal = (session.subject(user) for user in (1, 2, 3))
+    try:
+        async with store.transaction(source) as tx:
+            tx.state.denied = True
+        assert await store.bind_new_uat_run(source, closed)
+        assert not await store.bind_new_uat_run(source, rehearsal)
+        assert await store.approved_uat_rehearsal(source, closed, "approved") is None
+        async with await psycopg.AsyncConnection.connect(postgres) as db:
+            await db.execute(
+                "INSERT INTO cbt.uat_rehearsal_authorization "
+                "(source_subject_id, approved_run_id, destination_subject_id) VALUES (%s,%s,%s)",
+                (source, "approved", rehearsal),
+            )
+        async with store.transaction(closed):
+            pass
+        assert await store.approved_uat_rehearsal(source, closed, "approved") is None
+
+        async with store.transaction(closed) as tx:
+            tx.state.halted = True
+        assert await store.approved_uat_rehearsal(source, closed, "wrong-id") is None
+        assert await store.approved_uat_rehearsal(source, rehearsal, "approved") is None
+        assert await store.approved_uat_rehearsal(source, closed, "approved") == rehearsal
+
+        session.diary = Diary(
+            store,
+            session.model,
+            session.chat,
+            lambda _: True,
+            session.diary.fingerprint_key,
+            uat_run=(source, rehearsal),
+        )
+        await session.say("/start")
+        await session.press("Новая запись")
+        async with store.transaction(rehearsal) as tx:
+            assert tx.state.draft and not tx.state.halted
+        async with store.transaction(closed) as tx:
+            assert tx.state.halted and tx.state.draft is None
+        async with store.transaction(source) as tx:
+            assert tx.state.denied
+    finally:
+        await store.close()

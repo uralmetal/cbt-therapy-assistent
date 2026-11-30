@@ -158,6 +158,28 @@ class PostgresStore:
             )
             return await cursor.fetchone() == (destination,)
 
+    async def approved_uat_rehearsal(self, source, closed_run, run_id):
+        async with self.pool.connection() as connection:
+            cursor = await connection.execute(
+                """
+                SELECT a.destination_subject_id
+                FROM cbt.uat_rehearsal_authorization a
+                JOIN cbt.uat_run_binding b USING (source_subject_id)
+                JOIN cbt.subject closed ON closed.subject_id = b.destination_subject_id
+                WHERE a.source_subject_id = %s AND b.destination_subject_id = %s
+                    AND a.approved_run_id = %s
+                    AND a.destination_subject_id <> b.destination_subject_id
+                    AND closed.state->>'halted' = 'true'
+                    AND closed.state->>'denied' = 'false'
+                    AND closed.state->'safety_claim' = 'null'::jsonb
+                    AND closed.state->'saving' = 'null'::jsonb
+                    AND closed.state->'pending' = '{}'::jsonb
+                """,
+                (source, closed_run, run_id),
+            )
+            row = await cursor.fetchone()
+            return row[0] if row else None
+
     async def ready(self):
         try:
             async with self.pool.connection() as connection:
@@ -165,9 +187,9 @@ class PostgresStore:
                     "SELECT version FROM cbt.schema_migration ORDER BY version"
                 )
                 versions = [row[0] for row in await cursor.fetchall()]
-                if versions not in (["0001"], ["0001", "0002"]):
+                if versions not in (["0001", "0002"], ["0001", "0002", "0003"]):
                     return False
-                await connection.execute("SELECT 1 FROM cbt.uat_run_binding LIMIT 0")
+                await connection.execute("SELECT 1 FROM cbt.uat_rehearsal_authorization LIMIT 0")
                 return True
         except (psycopg.Error, PoolTimeout):
             return False

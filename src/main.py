@@ -85,6 +85,11 @@ def app_factory():
     key = bytes.fromhex(fingerprint_key)
     uat_source = os.environ.get("CBT_UAT_NEW_RUN_SUBJECT", "").strip()
     uat_run_id = os.environ.get("CBT_UAT_NEW_RUN_ID", "").strip()
+    rehearsal_id = os.environ.get("CBT_UAT_REHEARSAL_ID", "").strip()
+    if rehearsal_id and (
+        not uat_source or not uat_run_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", rehearsal_id)
+    ):
+        raise ValueError("invalid approved UAT rehearsal configuration")
     uat_run = None
     if uat_source or uat_run_id:
         if (
@@ -110,9 +115,16 @@ def app_factory():
                 sha256(hash_config.encode()).hexdigest(),
             )
             if uat_run:
-                if not await store.bind_new_uat_run(*uat_run):
-                    raise RuntimeError("prior UAT run is not eligible for a separate run")
-                log.info("Separate approved UAT run enabled")
+                if rehearsal_id:
+                    destination = await store.approved_uat_rehearsal(*uat_run, rehearsal_id)
+                    if destination is None:
+                        raise RuntimeError("separate synthetic UAT run is not authorized")
+                    diary.uat_run = (uat_run[0], destination)
+                    log.info("Separately authorized synthetic UAT run enabled")
+                else:
+                    if not await store.bind_new_uat_run(*uat_run):
+                        raise RuntimeError("prior UAT run is not eligible for a separate run")
+                    log.info("Separate approved UAT run enabled")
             if bot_username:
                 if not await store.ready():
                     raise RuntimeError("Telegram webhook requires a ready database")
