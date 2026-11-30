@@ -10,6 +10,8 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+from src.application.ports import StorageUnavailable
+from src.domain.state import Claim, IncomingText
 from src.infrastructure.postgres import PostgresStore, migrate
 from src.infrastructure.providers import Gemini
 
@@ -17,7 +19,7 @@ MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
 
 
 @pytest.fixture
-async def postgres():
+async def postgres(request, tmp_path):
     raw = os.getenv("LOCAL_TEST_POSTGRES_DSN")
     if not raw:
         pytest.skip("LOCAL_TEST_POSTGRES_DSN is unset")
@@ -30,8 +32,13 @@ async def postgres():
         await admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
         dsn = make_conninfo(raw, dbname=name)
         try:
-            await migrate(dsn, MIGRATIONS)
-            await migrate(dsn, MIGRATIONS)
+            migrations = MIGRATIONS
+            if getattr(request, "param", None) == "0001":
+                initial = MIGRATIONS / "0001_initial.sql"
+                (tmp_path / initial.name).write_bytes(initial.read_bytes())
+                migrations = tmp_path
+            await migrate(dsn, migrations)
+            await migrate(dsn, migrations)
             yield dsn
         finally:
             await admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
@@ -87,23 +94,105 @@ async def test_pg_global_budget_is_shared(session, postgres):
         await store.close()
 
 
-async def test_uat_new_run_eligibility_rejects_halted_and_ordinary_subjects(session, postgres):
+def queued_uat_input(status):
+    return IncomingText(
+        input_id="fixture",
+        text="Учебная реплика.",
+        safety_only=True,
+        safety=status,
+        epoch=1,
+        episode=None,
+    )
+
+
+@pytest.mark.parametrize("postgres", ["0001"], indirect=True)
+async def test_uat_upgrade_preserves_binding_when_legacy_worker_rewrites_state(session, postgres):
+    source, destination = session.subject(1), session.subject(2)
+    async with await psycopg.AsyncConnection.connect(postgres) as db:
+        await db.execute(
+            "INSERT INTO cbt.subject (subject_id, state) VALUES (%s, %s::jsonb)",
+            (
+                source,
+                json.dumps(
+                    {
+                        "denied": True,
+                        "halted": False,
+                        "draft": None,
+                        "saving": None,
+                        "safety_claim": None,
+                        "pending": {},
+                        "uat_successor": destination,
+                    }
+                ),
+            ),
+        )
+    await migrate(postgres, MIGRATIONS)
+    store = PostgresStore(postgres, 5, 30)
+    await store.open()
+    try:
+        assert await store.ready()
+        assert await store.bind_new_uat_run(source, destination)
+        # An older worker replacing the entire JSON without the routing field.
+        async with store.transaction(source) as tx:
+            tx.state.generation += 1
+        assert await store.bind_new_uat_run(source, destination)
+        assert not await store.bind_new_uat_run(source, session.subject(3))
+        with pytest.raises(StorageUnavailable):
+            async with store.transaction(source) as tx:
+                await tx.connection.execute(
+                    "UPDATE cbt.subject SET state = jsonb_set(state, '{uat_successor}', "
+                    "to_jsonb(%s::text)) WHERE subject_id = %s",
+                    (session.subject(3), source),
+                )
+        with pytest.raises(StorageUnavailable):
+            async with store.transaction(source) as tx:
+                await tx.register(123, "c" * 64)
+                tx.state.pending["fixture"] = queued_uat_input("queued")
+        async with store.transaction(source) as tx:
+            assert tx.state.pending == {}
+            assert tx.state.denied
+            cursor = await tx.connection.execute(
+                "SELECT state ? 'uat_successor', EXISTS (SELECT FROM cbt.inbox WHERE subject_id = %s)"
+                " FROM cbt.subject WHERE subject_id = %s",
+                (source, source),
+            )
+            assert await cursor.fetchone() == (False, False)
+    finally:
+        await store.close()
+
+
+async def test_uat_binding_waits_for_safety_and_selects_one_successor(session, postgres):
     store = PostgresStore(postgres, 5, 30)
     await store.open()
     subject = session.subject(1)
+    a, b = session.subject(2), session.subject(3)
     try:
-        assert not await store.bind_new_uat_run(subject, "a" * 64)
+        assert not await store.bind_new_uat_run(subject, a)
         async with store.transaction(subject):
             pass
-        assert not await store.bind_new_uat_run(subject, "a" * 64)
+        assert not await store.bind_new_uat_run(subject, a)
+        for status in ("queued", "checking"):
+            async with store.transaction(subject) as tx:
+                tx.state.denied = True
+                tx.state.pending["fixture"] = queued_uat_input(status)
+            assert not await store.bind_new_uat_run(subject, a)
         async with store.transaction(subject) as tx:
-            tx.state.denied = True
-        assert await store.bind_new_uat_run(subject, "a" * 64)
-        assert await store.bind_new_uat_run(subject, "a" * 64)
-        assert not await store.bind_new_uat_run(subject, "b" * 64)
+            tx.state.pending["fixture"] = queued_uat_input("unknown")
+            tx.state.safety_claim = Claim(token="fixture", deadline=1000)
+        assert not await store.bind_new_uat_run(subject, a)
         async with store.transaction(subject) as tx:
+            tx.state.safety_claim = None
+        results = await asyncio.gather(
+            store.bind_new_uat_run(subject, a), store.bind_new_uat_run(subject, b)
+        )
+        assert sorted(results) == [False, True]
+        winner, loser = (a, b) if results[0] else (b, a)
+        assert await store.bind_new_uat_run(subject, winner)
+        assert not await store.bind_new_uat_run(subject, loser)
+        async with store.transaction(session.subject(4)) as tx:
             tx.state.halted = True
-        assert not await store.bind_new_uat_run(subject, "a" * 64)
+            tx.state.denied = True
+        assert not await store.bind_new_uat_run(session.subject(4), session.subject(5))
     finally:
         await store.close()
 

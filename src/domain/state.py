@@ -44,7 +44,6 @@ class SaveIntent(BaseModel):
 
 
 class Subject(BaseModel):
-    uat_successor: str | None = None
     generation: int = 0
     halted: bool = False
     denied: bool = False

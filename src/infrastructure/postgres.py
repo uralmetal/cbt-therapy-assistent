@@ -134,29 +134,41 @@ class PostgresStore:
             raise StorageUnavailable from exc
 
     async def bind_new_uat_run(self, subject, destination):
+        if subject == destination:
+            return False
         async with self.pool.connection() as connection, connection.transaction():
+            # Event registration and safety claims use this same source row lock.
             cursor = await connection.execute(
-                """
-                UPDATE cbt.subject
-                SET state = jsonb_set(state, '{uat_successor}', to_jsonb(%s::text))
-                WHERE subject_id = %s
-                    AND state->>'halted' = 'false'
-                    AND state->>'denied' = 'true'
-                    AND state->'draft' = 'null'::jsonb
-                    AND state->'saving' = 'null'::jsonb
-                    AND state->'safety_claim' = 'null'::jsonb
-                    AND (state->>'uat_successor' IS NULL OR state->>'uat_successor' = %s)
-                RETURNING 1
-                """,
-                (destination, subject, destination),
+                "SELECT cbt.can_bind_uat_source(state) FROM cbt.subject "
+                "WHERE subject_id = %s FOR UPDATE",
+                (subject,),
             )
-            return await cursor.fetchone() is not None
+            eligibility = await cursor.fetchone()
+            if eligibility != (True,):
+                return False
+            await connection.execute(
+                "INSERT INTO cbt.uat_run_binding (source_subject_id, destination_subject_id) "
+                "VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                (subject, destination),
+            )
+            cursor = await connection.execute(
+                "SELECT destination_subject_id FROM cbt.uat_run_binding "
+                "WHERE source_subject_id = %s",
+                (subject,),
+            )
+            return await cursor.fetchone() == (destination,)
 
     async def ready(self):
         try:
             async with self.pool.connection() as connection:
-                cursor = await connection.execute("SELECT version FROM cbt.schema_migration")
-                return [row[0] for row in await cursor.fetchall()] == ["0001"]
+                cursor = await connection.execute(
+                    "SELECT version FROM cbt.schema_migration ORDER BY version"
+                )
+                versions = [row[0] for row in await cursor.fetchall()]
+                if versions not in (["0001"], ["0001", "0002"]):
+                    return False
+                await connection.execute("SELECT 1 FROM cbt.uat_run_binding LIMIT 0")
+                return True
         except (psycopg.Error, PoolTimeout):
             return False
 
