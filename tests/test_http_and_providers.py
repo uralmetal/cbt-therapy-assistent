@@ -133,3 +133,44 @@ async def test_telegram_delivery_error_does_not_echo_request():
             await telegram.send(1, "Вымышленный текст", [("Действие", "example")])
         assert "fixture" not in str(error.value)
         assert "Вымышленный текст" not in str(error.value)
+
+
+@pytest.mark.parametrize("current", ["", "https://another.example/webhook"])
+async def test_register_webhook_preserves_queue_and_does_not_move_existing_webhook(current):
+    target = "https://test.onrender.com/telegram/webhook"
+    methods = []
+
+    def provider(request):
+        method = request.url.path.rsplit("/", 1)[-1]
+        methods.append(method)
+        if method == "getMe":
+            result = {"username": "CBT_therapy_assistent_bot"}
+        elif method == "getWebhookInfo":
+            result = {
+                "url": target if "setWebhook" in methods else current,
+                "allowed_updates": ["callback_query", "message"],
+                "max_connections": 1,
+            }
+        else:
+            assert method == "setWebhook"
+            assert json.loads(request.content) == {
+                "url": target,
+                "secret_token": "fixture-secret",
+                "allowed_updates": ["message", "callback_query"],
+                "max_connections": 1,
+                "drop_pending_updates": False,
+            }
+            result = True
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as http:
+        telegram = Telegram(http, "123:fixture")
+        if current:
+            with pytest.raises(ValueError, match="another service"):
+                await telegram.register_webhook(
+                    target, "fixture-secret", "cbt_therapy_assistent_bot"
+                )
+            assert methods == ["getMe", "getWebhookInfo"]
+        else:
+            await telegram.register_webhook(target, "fixture-secret", "cbt_therapy_assistent_bot")
+            assert methods == ["getMe", "getWebhookInfo", "setWebhook", "getWebhookInfo"]

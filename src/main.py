@@ -11,6 +11,7 @@ import httpx
 from psycopg import Error as DatabaseError
 from psycopg.conninfo import conninfo_to_dict
 
+from src.application.ports import ProviderUnavailable
 from src.application.service import Diary
 from src.infrastructure.postgres import PostgresStore, migrate
 from src.infrastructure.providers import Gemini, Telegram
@@ -49,19 +50,27 @@ def app_factory():
     allowed = frozenset(map(int, allowed_raw))
     if len(allowed) > 10 or any(user >= 2**63 for user in allowed):
         raise ValueError("invalid Telegram allowlist size or ID")
-    hashes = frozenset(_required("APPROVED_TEXT_SHA256").split(","))
+    hash_config = _required("APPROVED_TEXT_SHA256")
+    hashes = frozenset(hash_config.split(","))
     if any(not re.fullmatch(r"[a-f0-9]{64}", item) for item in hashes):
         raise ValueError("invalid approved synthetic fixture digests")
     per_minute = int(_required("GEMINI_CALLS_PER_MINUTE"))
     per_day = int(_required("GEMINI_CALLS_PER_DAY"))
     if not 0 < per_minute <= per_day <= 10_000:
-        raise ValueError("invalid provider budgets")
+        raise ValueError("Gemini budgets must satisfy 0 < calls/minute <= calls/day <= 10000")
     token = _required("TELEGRAM_BOT_TOKEN")
     if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
         raise ValueError("invalid Telegram configuration")
     fingerprint_key = _required("INBOX_HMAC_KEY")
     if not re.fullmatch(r"[a-f0-9]{64}", fingerprint_key):
         raise ValueError("invalid inbox key configuration")
+    bot_username = os.environ.get("TELEGRAM_WEBHOOK_BOT_USERNAME", "").strip().casefold()
+    render_origin = os.environ.get("RENDER_EXTERNAL_URL", "").rstrip("/")
+    if bot_username and (
+        not re.fullmatch(r"[a-z0-9_]{5,32}", bot_username)
+        or not re.fullmatch(r"https://[a-z0-9][a-z0-9-]*\.onrender\.com", render_origin)
+    ):
+        raise ValueError("invalid automatic Telegram webhook configuration")
     store = PostgresStore(_dsn("DATABASE_URL"), per_minute, per_day)
     http = httpx.AsyncClient(timeout=httpx.Timeout(4), trust_env=False)
     telegram = Telegram(http, token)
@@ -78,6 +87,28 @@ def app_factory():
     async def lifespan(app):
         await store.open()
         try:
+            log = logging.getLogger("uvicorn.error")
+            log.info(
+                "Approved UAT fixtures: count=%s config_sha256=%s",
+                len(hashes),
+                sha256(hash_config.encode()).hexdigest(),
+            )
+            if bot_username:
+                if not await store.ready():
+                    log.warning("Telegram webhook registration skipped: database is not ready")
+                else:
+                    try:
+                        await telegram.register_webhook(
+                            f"{render_origin}/telegram/webhook",
+                            secret,
+                            bot_username,
+                        )
+                    except ProviderUnavailable:
+                        log.warning("Telegram webhook registration could not be verified")
+                    except ValueError as error:
+                        log.warning("Telegram webhook registration skipped: %s", error)
+                    else:
+                        log.info("Telegram webhook verified by Bot API")
             yield
         finally:
             await store.close()

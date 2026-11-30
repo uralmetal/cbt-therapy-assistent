@@ -25,6 +25,8 @@ projects:
                 sync: false
               - key: INBOX_HMAC_KEY
                 sync: false
+              - key: TELEGRAM_WEBHOOK_BOT_USERNAME
+                value: CBT_therapy_assistent_bot
               - key: TELEGRAM_BOT_TOKEN
                 sync: false
               - key: TELEGRAM_ALLOWED_USER_IDS

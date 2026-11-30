@@ -112,6 +112,40 @@ class Telegram:
     async def acknowledge_callback(self, callback_id):
         await self._post("answerCallbackQuery", {"callback_query_id": callback_id})
 
+    async def register_webhook(self, endpoint, secret, expected_username):
+        bot = await self._post("getMe", {})
+        if not isinstance(bot, dict) or bot.get("username", "").casefold() != expected_username:
+            raise ValueError("Telegram token belongs to another bot")
+
+        current = await self._post("getWebhookInfo", {})
+        if not isinstance(current, dict) or not isinstance(current.get("url"), str):
+            raise ProviderUnavailable
+        if current["url"] and current["url"] != endpoint:
+            raise ValueError("Telegram webhook points to another service")
+
+        updates = ["message", "callback_query"]
+        result = await self._post(
+            "setWebhook",
+            {
+                "url": endpoint,
+                "secret_token": secret,
+                "allowed_updates": updates,
+                "max_connections": 1,
+                "drop_pending_updates": False,
+            },
+        )
+        if result is not True:
+            raise ProviderUnavailable
+
+        confirmed = await self._post("getWebhookInfo", {})
+        if (
+            not isinstance(confirmed, dict)
+            or confirmed.get("url") != endpoint
+            or confirmed.get("max_connections") != 1
+            or sorted(confirmed.get("allowed_updates") or []) != sorted(updates)
+        ):
+            raise ProviderUnavailable
+
     async def _post(self, method, payload):
         try:
             response = await self.http.post(f"{self.base}/{method}", json=payload)

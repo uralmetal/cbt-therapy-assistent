@@ -20,7 +20,7 @@ uv run --locked ruff format --check src tests
 2. Создайте отдельную роль входа для приложения штатными средствами Supabase. Передайте приложению только `USAGE ON SCHEMA cbt`, `SELECT ON cbt.schema_migration`, `SELECT, INSERT, UPDATE ON cbt.subject`, `SELECT, INSERT ON cbt.inbox, cbt.card`, `SELECT, INSERT, UPDATE ON cbt.save_attempt` и `SELECT, INSERT, UPDATE, DELETE ON cbt.call_budget`. У роли приложения нет прав менять схему или удалять карточки. Задайте пароль через защищённый менеджер и поместите строку этой роли в `DATABASE_URL` сервиса.
 3. Создайте выделенного бота через [BotFather](https://t.me/BotFather) командой `/newbot`. Запишите username для UAT. В Render откройте страницу сервиса, раздел **Environment**, и задайте `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_IDS`, `TELEGRAM_WEBHOOK_SECRET` и `INBOX_HMAC_KEY`. Секрет webhook генерируется отдельно как минимум 32 символами из букв ASCII, цифр, `_` и `-`. Ключ inbox — 32 случайных байта в hex, например вывод `openssl rand -hex 32` в защищённом терминале. Этот ключ также определяет стабильные псевдонимы в PostgreSQL. Сохраняйте его между выкладками и рестартами. [Telegram Bot API](https://core.telegram.org/bots/api#setwebhook)
 4. Там же установите `GEMINI_API_KEY`, утверждённый `GEMINI_MODEL`, `GEMINI_CALLS_PER_MINUTE` и `GEMINI_CALLS_PER_DAY` в пределах фактических квот проекта. Назначьте идентификатор согласованного допуска `APPROVED_PROFILE_ID`. Для `APPROVED_TEXT_SHA256` вычислите SHA-256 строк UAT в UTF-8 без завершающего перевода строки, объедините значения запятыми. В список включите согласованные команды `/start`, `/status` и `/help`, которые будут использоваться. Настройка хешей не заменяет утверждение состава участников и текстов. [Квоты Gemini](https://aistudio.google.com/docs/rate-limits)
-5. Выполните ручной Deploy specific commit. После 200 от `/healthz` выполните [регистрацию webhook](#регистрация-webhook).
+5. Выполните ручной Deploy specific commit. На Render приложение регистрирует webhook при запуске с `TELEGRAM_WEBHOOK_BOT_USERNAME`. В Deploy Logs дождитесь `Telegram webhook verified by Bot API`, затем проверьте `/healthz`. При ручной настройке используйте [регистрацию webhook](#регистрация-webhook).
 
 Проверяйте webhook через клиент, читающий токен из защищённого окружения, без передачи токена аргументом командной строки и без печати URL API. В репозиторий попадают только имена переменных из [шаблона](../../.env.example). Пользовательские маршруты запускаются после готовности среды и допуска участников.
 
@@ -38,6 +38,7 @@ uv run --locked ruff format --check src tests
 | Переменная | Какое значение ввести |
 |---|---|
 | `TELEGRAM_BOT_TOKEN` | Токен выделенного `@CBT_therapy_assistent_bot` из BotFather |
+| `TELEGRAM_WEBHOOK_BOT_USERNAME` | `CBT_therapy_assistent_bot` для авторегистрации с Render. Проверьте лог подтверждения Bot API |
 | `TELEGRAM_ALLOWED_USER_IDS` | Числовые ID согласованных личных аккаунтов через запятую |
 | `TELEGRAM_WEBHOOK_SECRET` | Случайная строка из первого запуска `openssl rand -hex 32` |
 | `INBOX_HMAC_KEY` | Второй независимый результат `openssl rand -hex 32` |
@@ -45,7 +46,7 @@ uv run --locked ruff format --check src tests
 | `APPROVED_TEXT_SHA256` | Одна строка из команды ниже |
 | `GEMINI_API_KEY` | Ключ отдельного проекта Gemini в AI Studio |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite`, если именно она доступна без оплаты в выбранном проекте |
-| `GEMINI_CALLS_PER_MINUTE`, `GEMINI_CALLS_PER_DAY` | Целые пределы, укладывающиеся в фактические RPM/RPD выбранного проекта и его TPM |
+| `GEMINI_CALLS_PER_MINUTE`, `GEMINI_CALLS_PER_DAY` | Целые пределы в фактических RPM/RPD выбранного проекта и его TPM. Приложение ожидает `0 < RPM <= RPD <= 10000` |
 | `DATABASE_URL` | Защищённая строка подключения роли `cbt_runtime` из отдельного Supabase-проекта |
 
 Сформируйте список хешей из согласованного протокола UAT. Запускайте из корня репозитория.
@@ -66,7 +67,7 @@ PY
 
 В [проекте Supabase](https://supabase.com/dashboard/project/wiyhewtjwhmttpeqmgwk) миграция `0001` и права роли `cbt_runtime` уже настроены. Через **Connect → Session pooler** возьмите имя хоста и порт из строки подключения этого проекта. Задайте пароль роли `cbt_runtime` через `\password cbt_runtime` в защищённой административной сессии `psql`, подключённой с проверкой TLS. `psql` запрашивает пароль без отображения и шифрует его на клиенте. Храните пароль роли в менеджере паролей. [Роли Supabase](https://supabase.com/docs/guides/database/postgres/roles) · [Команда psql](https://www.postgresql.org/docs/current/app-psql.html)
 
-Для `DATABASE_URL` используйте строку Session Pooler с именем `cbt_runtime.wiyhewtjwhmttpeqmgwk` вместо `postgres.wiyhewtjwhmttpeqmgwk`, паролем роли `cbt_runtime` и параметрами `sslmode=verify-full&sslrootcert=system`, если endpoint использует сертификат от системного доверенного центра. Специальные символы пароля в URI должны быть percent-encoded. Если системная проверка сертификата не проходит, используйте предоставленный Supabase CA через Render Secret File и задайте путь `sslrootcert` к нему. [TLS Supabase](https://supabase.com/docs/guides/database/connecting-to-postgres#connecting-with-ssl)
+Для `DATABASE_URL` используйте строку Session Pooler с именем `cbt_runtime.wiyhewtjwhmttpeqmgwk` вместо `postgres.wiyhewtjwhmttpeqmgwk`, паролем роли `cbt_runtime` и параметрами `sslmode=verify-full&sslrootcert=system`, если endpoint использует сертификат от системного доверенного центра. Специальные символы пароля в URI должны быть percent-encoded. Для Supabase Session Pooler этого стенда задайте `sslrootcert=src/infrastructure/supabase-prod-ca-2021.crt`. Это публичный сертификат Supabase Root 2021 CA из дистрибутива провайдера. Для другой цепочки используйте корневой сертификат из настроек проекта. [TLS Supabase](https://supabase.com/docs/guides/database/connecting-to-postgres#connecting-with-ssl)
 
 ### Как получить свои Telegram ID
 
