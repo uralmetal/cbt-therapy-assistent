@@ -20,7 +20,7 @@ uv run --locked ruff format --check src tests
 2. Создайте отдельную роль входа для приложения штатными средствами Supabase. Передайте приложению только `USAGE ON SCHEMA cbt`, `SELECT ON cbt.schema_migration`, `SELECT, INSERT, UPDATE ON cbt.subject`, `SELECT, INSERT ON cbt.inbox, cbt.card`, `SELECT, INSERT, UPDATE ON cbt.save_attempt` и `SELECT, INSERT, UPDATE, DELETE ON cbt.call_budget`. У роли приложения нет прав менять схему или удалять карточки. Задайте пароль через защищённый менеджер и поместите строку этой роли в `DATABASE_URL` сервиса.
 3. Создайте выделенного бота через [BotFather](https://t.me/BotFather) командой `/newbot`. Запишите username для UAT. В Render откройте страницу сервиса, раздел **Environment**, и задайте `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_IDS`, `TELEGRAM_WEBHOOK_SECRET` и `INBOX_HMAC_KEY`. Секрет webhook генерируется отдельно как минимум 32 символами из букв ASCII, цифр, `_` и `-`. Ключ inbox — 32 случайных байта в hex, например вывод `openssl rand -hex 32` в защищённом терминале. Этот ключ также определяет стабильные псевдонимы в PostgreSQL. Сохраняйте его между выкладками и рестартами. [Telegram Bot API](https://core.telegram.org/bots/api#setwebhook)
 4. Там же установите `GEMINI_API_KEY`, утверждённый `GEMINI_MODEL`, `GEMINI_CALLS_PER_MINUTE` и `GEMINI_CALLS_PER_DAY` в пределах фактических квот проекта. Назначьте идентификатор согласованного допуска `APPROVED_PROFILE_ID`. Для `APPROVED_TEXT_SHA256` вычислите SHA-256 строк UAT в UTF-8 без завершающего перевода строки, объедините значения запятыми. В список включите согласованные команды `/start`, `/status` и `/help`, которые будут использоваться. Настройка хешей не заменяет утверждение состава участников и текстов. [Квоты Gemini](https://aistudio.google.com/docs/rate-limits)
-5. Выполните ручной Deploy specific commit. После 200 от `/healthz` проверьте выделенного бота через `getMe` и `getWebhookInfo`. Зарегистрируйте `setWebhook` с URL `https://<service>/telegram/webhook`, установленным `secret_token`, `max_connections=1` и `allowed_updates=["message","callback_query"]`. Не включайте уничтожение ожидающих обновлений. Следуйте явным результатам Bot API. [Методы Telegram](https://core.telegram.org/bots/api#getwebhookinfo)
+5. Выполните ручной Deploy specific commit. После 200 от `/healthz` выполните [регистрацию webhook](#регистрация-webhook).
 
 Проверяйте webhook через клиент, читающий токен из защищённого окружения, без передачи токена аргументом командной строки и без печати URL API. В репозиторий попадают только имена переменных из [шаблона](../../.env.example). Пользовательские маршруты запускаются после готовности среды и допуска участников.
 
@@ -71,3 +71,73 @@ PY
 ### Как получить свои Telegram ID
 
 До регистрации webhook согласованные участники могут отправить боту `/start`. Владелец бота может посмотреть ID в ответе `getUpdates` через защищённый клиент. В выводе оставьте только ID приватных отправителей, выведите их себе в локальном терминале и перенесите непосредственно в `TELEGRAM_ALLOWED_USER_IDS`. Перепроверьте, что каждый ID принадлежит заранее согласованному участнику. Когда webhook уже установлен, `getUpdates` не работает. [Telegram getUpdates](https://core.telegram.org/bots/api#getupdates)
+
+### Регистрация webhook
+
+После успешного деплоя выполните в защищённом терминале. Введите origin из карточки Render и два значения Telegram в скрытых приглашениях. Команда проверяет готовность сервиса и имя бота, сохраняет очередь и останавливается, если бот уже подключён к другому URL. [Регистрация webhook в Telegram](https://core.telegram.org/bots/api#setwebhook)
+
+```bash
+python3 - <<'PY'
+from getpass import getpass
+import json
+import re
+from urllib.error import URLError
+from urllib.request import Request, urlopen
+
+origin = input("Render origin (https://…onrender.com): ").strip().rstrip("/")
+if not re.fullmatch(r"https://[a-z0-9][a-z0-9-]*\.onrender\.com", origin):
+    raise SystemExit("Укажите HTTPS origin этого сервиса из Render.")
+try:
+    with urlopen(f"{origin}/healthz", timeout=30) as response:
+        if response.status != 200 or response.url != f"{origin}/healthz":
+            raise SystemExit("Сервис не прошёл healthcheck.")
+except (URLError, TimeoutError):
+    raise SystemExit("Сервис не прошёл healthcheck.") from None
+
+token = getpass("TELEGRAM_BOT_TOKEN: ").strip()
+secret = getpass("TELEGRAM_WEBHOOK_SECRET: ").strip()
+if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token) or not re.fullmatch(
+    r"[A-Za-z0-9_-]{32,256}", secret
+):
+    raise SystemExit("Проверьте формат значений Telegram.")
+
+def bot_api(method, **payload):
+    try:
+        request = Request(
+            f"https://api.telegram.org/bot{token}/{method}",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urlopen(request, timeout=20) as response:
+            result = json.load(response)
+    except (URLError, TimeoutError, ValueError):
+        raise SystemExit(f"Сбой Telegram API при {method}.") from None
+    if not result.get("ok"):
+        raise SystemExit(f"Telegram API отклонил {method}.")
+    return result["result"]
+
+if bot_api("getMe").get("username", "").lower() != "cbt_therapy_assistent_bot":
+    raise SystemExit("Токен принадлежит другому боту.")
+endpoint = f"{origin}/telegram/webhook"
+current = bot_api("getWebhookInfo").get("url")
+if current and current != endpoint:
+    raise SystemExit("Бот уже подключён к другому URL. Проверьте конфигурацию.")
+allowed_updates = ["message", "callback_query"]
+bot_api(
+    "setWebhook",
+    url=endpoint,
+    secret_token=secret,
+    max_connections=1,
+    allowed_updates=allowed_updates,
+    drop_pending_updates=False,
+)
+info = bot_api("getWebhookInfo")
+if (
+    info.get("url") != endpoint
+    or set(info.get("allowed_updates", [])) != set(allowed_updates)
+    or info.get("max_connections") != 1
+):
+    raise SystemExit("Telegram не подтвердил конфигурацию webhook.")
+print("Webhook подтверждён. Обновлений в очереди:", info["pending_update_count"])
+PY
+```
