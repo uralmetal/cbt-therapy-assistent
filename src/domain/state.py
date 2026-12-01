@@ -50,6 +50,7 @@ class Subject(BaseModel):
     draft: Draft | None = None
     safety_claim: Claim | None = None
     safety_input: str | None = None
+    safety_notice: Literal["threat", "unavailable", "quota"] | None = None
     ordinary_claim: Claim | None = None
     pending: dict[str, IncomingText] = Field(default_factory=dict)
     ordinary_input: str | None = None

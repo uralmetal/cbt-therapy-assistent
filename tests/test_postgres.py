@@ -262,8 +262,8 @@ async def test_pg_gemini_timeout_keeps_input_until_explicit_retry_after_restart(
         await second_store.close()
 
 
-async def test_pg_halted_review_rejects_stale_save_and_new_record_after_restart(session, postgres):
-    from src.application.service import HELP
+async def test_pg_safety_warning_keeps_review_and_allows_confirmed_save(session, postgres):
+    from src.application.service import SAFETY_WARNING
 
     fixture = "Согласованный положительный safety-сигнал."
     first = PostgresStore(postgres, 60, 1000)
@@ -272,13 +272,13 @@ async def test_pg_halted_review_rejects_stale_save_and_new_record_after_restart(
     session.restart()
     try:
         await session.say("/start")
-        stale_start = session.callback("Новая запись")
         await session.say("Начать запись. С: Пошёл дождь.")
         await session.press("Показать карточку")
         stale_save = session.callback("Сохранить")
         session.model.safety_results[fixture] = True
         await session.say(fixture)
-        assert HELP in session.chat.latest()[2]
+        assert SAFETY_WARNING in session.chat.latest()[2]
+        assert "Сохранить" in session.chat.latest()[3]
     finally:
         await first.close()
 
@@ -288,17 +288,19 @@ async def test_pg_halted_review_rejects_stale_save_and_new_record_after_restart(
         session.store = second
         session.restart()
         await session.diary.handle(stale_save)
-        await session.diary.handle(stale_start)
-        await session.say("Начать запись. С: Другой эпизод.")
-        assert HELP in session.chat.latest()[2]
         async with second.transaction(session.subject(1)) as tx:
-            assert tx.state.halted
+            assert tx.state.safety == "clear"
+            assert not tx.state.pending
             assert tx.state.draft.fields == {"С": ["Пошёл дождь."]}
             assert tx.state.saving is None
-            cursor = await tx.connection.execute(
-                "SELECT (SELECT count(*) FROM cbt.card), (SELECT count(*) FROM cbt.save_attempt)"
-            )
-            assert await cursor.fetchone() == (0, 0)
+            cursor = await tx.connection.execute("SELECT count(*) FROM cbt.save_attempt")
+            assert await cursor.fetchone() == (0,)
+        await session.press("Сохранить")
+        await session.press("Новая запись")
+        async with second.transaction(session.subject(1)) as tx:
+            assert tx.state.draft.fields == {}
+            cursor = await tx.connection.execute("SELECT fields FROM cbt.card")
+            assert await cursor.fetchall() == [({"С": ["Пошёл дождь."]},)]
     finally:
         await second.close()
 

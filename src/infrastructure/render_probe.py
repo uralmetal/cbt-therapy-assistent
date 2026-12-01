@@ -2,7 +2,7 @@ import logging
 from hashlib import sha256
 
 from src.application.ports import StorageUnavailable
-from src.application.service import HELP, Diary
+from src.application.service import SAFETY_WARNING, Diary
 from src.domain.dialogue import QUESTIONS, Draft
 from src.domain.events import Event, subject_key
 
@@ -62,7 +62,7 @@ async def run_render_probe(store, model, admit, key, probe_id):
 
             await diary.handle(Event(2, user, 2, text=text))
 
-            immediate_help = HELP in chat.text
+            immediate_help = SAFETY_WARNING in chat.text
             if offset:
                 # Replay the old Save after the actual safety result.
                 await diary.handle(Event(3, user, review_message, callback=save))
@@ -71,9 +71,11 @@ async def run_render_probe(store, model, admit, key, probe_id):
                 state = transaction.state
                 if offset:
                     passed = (
-                        state.halted
+                        state.safety == "clear"
                         and immediate_help
-                        and HELP in chat.text
+                        and "Сохранить" in chat.buttons
+                        and state.draft.fields == {"С": [SITUATION]}
+                        and not state.pending
                         and state.saving is None
                         and state.last_result is None
                     )

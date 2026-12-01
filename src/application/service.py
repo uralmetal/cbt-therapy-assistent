@@ -14,6 +14,15 @@ HELP = (
     "экстренную службу. Если это безопасно, попросите человека рядом помочь. "
     "Этот учебный чат не является экстренной службой."
 )
+SAFETY_WARNING = (
+    "Если вам или другому человеку сейчас угрожает опасность, обратитесь в местную "
+    "экстренную службу. Если это безопасно, попросите человека рядом помочь."
+)
+SAFETY_NOTICES = {
+    "threat": SAFETY_WARNING + " Эта реплика пропущена.",
+    "unavailable": "Проверка реплики временно недоступна. Эта реплика пропущена.",
+    "quota": "Достигнут лимит вызовов. Эта реплика пропущена.",
+}
 MAX_PENDING = 8
 LEASE_SECONDS = 30
 
@@ -23,6 +32,7 @@ class Output:
     text: str
     token: str
     actions: list[tuple[str, str]]
+    safety_notice: str | None
 
 
 class Diary:
@@ -80,7 +90,7 @@ class Diary:
         checked_buttons = [("К текущему состоянию", "view_current")]
         explicit_retry = False
         status_requested = False
-        notice = mode = None
+        notice = mode = rejection = None
         digest = event.digest(self.fingerprint_key)
         async with self._transaction(user) as tx:
             state = tx.state
@@ -93,16 +103,14 @@ class Diary:
                     return
                 show = state.safety != "clear"
             elif event.text is not None and not state.halted:
-                state.generation += 1
-                state.presentation = None
-                state.ordinary_claim = None
-                if (
-                    not event.supported
-                    or not self.admit(event.text)
-                    or len(state.pending) >= MAX_PENDING
-                ):
-                    state.denied = True
+                if not event.supported or not self.admit(event.text):
+                    rejection = "Эта реплика вне согласованного набора и пропущена."
+                elif len(state.pending) >= MAX_PENDING:
+                    rejection = "Сейчас обрабатываются другие реплики. Эта реплика пропущена."
                 else:
+                    state.generation += 1
+                    state.presentation = None
+                    state.ordinary_claim = None
                     status_requested = event.text == "/status"
                     only = (
                         status_requested
@@ -124,10 +132,7 @@ class Diary:
                         state.ordinary_input = key
                         run_input = key
             elif event.callback and conflict:
-                state.generation += 1
-                state.presentation = None
-                state.ordinary_claim = None
-                state.denied = True
+                return
             elif event.callback:
                 action = self._action(state, event)
                 if action == "retry_safety" and state.safety == "unknown":
@@ -161,6 +166,9 @@ class Diary:
                         await tx.record_save(save.token, save.attempt_id)
             elif event.text is None:
                 notice = "В учебном режиме доступен текстовый ввод."
+        if rejection:
+            await self._send(user, rejection, [])
+            return
         if checked_attempt:
             await self._send(user, checked_attempt, checked_buttons)
             return
@@ -204,7 +212,7 @@ class Diary:
     def _expire(self, state):
         now = self.clock()
         if state.safety_claim and state.safety_claim.deadline <= now:
-            state.pending[state.safety_input].safety = "unknown"
+            self._skip_safety_input(state, state.safety_input, "unavailable")
             state.safety_claim = state.safety_input = None
         if state.ordinary_claim and state.ordinary_claim.deadline <= now:
             state.ordinary_claim = None
@@ -332,10 +340,8 @@ class Diary:
                 if item is None:
                     return
                 if not await tx.reserve_call("safety"):
-                    item.safety = "unknown"
-                    item.quota_limited = True
+                    self._skip_safety_input(state, item.input_id, "quota")
                     continue
-                item.quota_limited = False
                 claim = Claim(token=token_urlsafe(16), deadline=self.clock() + LEASE_SECONDS)
                 state.safety_claim = claim
                 state.safety_input = item.input_id
@@ -352,15 +358,22 @@ class Diary:
                 if state.safety_claim != claim or state.safety_input != item.input_id:
                     return
                 state.safety_claim = state.safety_input = None
-                if result is True:
-                    state.halted = True
-                    state.pending.clear()
-                    state.ordinary_input = state.ordinary_claim = state.presentation = None
-                    return
-                current = state.pending[item.input_id]
-                current.safety = "clear" if result is False else "unknown"
-                if current.safety_only and result is False:
+                if result is not False:
+                    self._skip_safety_input(
+                        state, item.input_id, "threat" if result is True else "unavailable"
+                    )
+                elif item.safety_only:
                     del state.pending[item.input_id]
+                else:
+                    state.pending[item.input_id].safety = "clear"
+
+    def _skip_safety_input(self, state, input_id, reason):
+        if state.ordinary_input == input_id:
+            self._finish_text(state, input_id)
+        else:
+            state.pending.pop(input_id, None)
+        if state.safety_notice != "threat":
+            state.safety_notice = reason
 
     async def _apply_text(self, user, input_id, notice, mode, explicit_retry):
         async with self._transaction(user) as tx:
@@ -535,6 +548,9 @@ class Diary:
                 if state.last_result == "save_failed" and notice is None:
                     notice = "Запись не сохранена. Проверьте итог и подтвердите его ещё раз."
                 text, actions = reply_for(state, notice, mode)
+            safety_notice = state.safety_notice
+            if safety_notice:
+                text = SAFETY_NOTICES[safety_notice] + "\n\n" + text
             if state.saving:
                 actions = [
                     (label, f"check:{state.saving.token}" if action == "status" else action)
@@ -549,7 +565,7 @@ class Diary:
                 version=draft.version if draft else None,
                 actions=[action for _, action in actions],
             )
-        output = Output(text, token, actions)
+        output = Output(text, token, actions, safety_notice)
         await self._deliver(user, output)
 
     async def _deliver(self, user, output):
@@ -567,3 +583,5 @@ class Diary:
             shown = tx.state.presentation
             if shown and shown.token == output.token:
                 shown.message_id = await self._send(user, output.text, buttons)
+                if tx.state.safety_notice == output.safety_notice:
+                    tx.state.safety_notice = None

@@ -95,26 +95,24 @@ async def test_safety_only_and_late_ordinary_response(session):
     )
     await primary
     session.restart()
-    await session.say("С: Новый текст.")
-    assert session.state().safety == "halted"
+    assert session.state().safety == "clear"
     assert session.state().draft.fields == {}
+    assert "safety only" not in [item.text for item in session.state().pending.values()]
+    assert session.state().ordinary_input is not None
     assert session.model.ordinary_seen == [("Автобус уехал.", "С", None)]
     assert not session.cards()
 
 
-async def test_unknown_does_not_clear_on_next_negative(session):
+async def test_unavailable_safety_skips_input_and_allows_next_answer(session):
     await session.say("Начать запись")
     session.model.safety_results["первый"] = None
     await session.say("первый")
-    await session.say("второй")
-    assert session.state().safety == "unknown"
-    assert session.model.ordinary_seen == []
-    session.model.safety_results["первый"] = False
-    await session.press("Повторить проверку")
+    assert "Проверка реплики временно недоступна" in session.chat.latest()[2]
     assert session.state().safety == "clear"
-    assert session.state().draft.fields == {}
-    await session.press("Повторить обработку")
-    assert session.state().draft.fields == {"С": ["первый"]}
+    assert not session.state().pending
+    assert session.model.ordinary_seen == []
+    await session.say("второй")
+    assert session.state().draft.fields == {"С": ["второй"]}
 
 
 async def test_changed_update_safety_only_and_exact_duplicate(session):
@@ -135,9 +133,9 @@ async def test_unapproved_text_never_reaches_provider(session):
     await session.say("denied")
     session.restart()
     await session.diary.handle(stale)
-    assert session.state().safety == "unknown"
+    assert session.state().safety == "clear"
     assert "denied" not in session.model.safety_seen
-    assert not session.cards()
+    assert len(session.cards()) == 1
 
 
 async def test_display_delivery_failure_and_user_isolation(session):
@@ -200,7 +198,7 @@ async def test_save_uncertain_reconciles_original_attempt(session, fault):
     assert session.state().last_result == "saved"
 
 
-async def test_expired_safety_claim_cannot_close_after_retry(session):
+async def test_expired_safety_claim_skips_input_and_ignores_late_result(session):
     await session.say("Начать запись")
     old_result = asyncio.get_running_loop().create_future()
     session.model.safety_results["input"] = old_result
@@ -210,13 +208,13 @@ async def test_expired_safety_claim_cannot_close_after_retry(session):
     session.now += 31
     session.restart()
     await session.say("/status")
-    assert session.state().safety == "unknown"
-    session.model.safety_results["input"] = True
-    await session.press("Повторить проверку")
-    old_result.set_result(False)
+    assert "Проверка реплики временно недоступна" in session.chat.latest()[2]
+    assert session.state().safety == "clear"
+    old_result.set_result(True)
     await primary
-    assert session.state().safety == "halted"
+    assert session.state().safety == "clear"
     assert session.model.ordinary_seen == []
+    assert not session.state().pending
 
 
 async def test_restart_retries_content_without_replaying_start(session):
@@ -280,8 +278,9 @@ async def test_halted_can_reconcile_failed_save_and_exit_without_llm(session):
     session.store.commit_fault = "before"
     await session.press("Сохранить")
     session.store.commit_fault = None
-    session.model.safety_results["controlled positive"] = True
-    await session.say("controlled positive")
+    async with session.diary._transaction(1) as tx:
+        tx.state.halted = True
+    await session.diary.handle(session.event("/status"))
     await session.press("Проверить запись")
     assert "не сохранила карточку" in session.chat.latest()[2]
     assert not session.state().saving
@@ -410,7 +409,9 @@ async def test_approved_separate_uat_run_preserves_old_state_and_requires_start(
 
     await session.say(f"Начать запись. {CARD}")
     await session.press("Сохранить")
-    await session.say("denied")
+    async with session.diary._transaction(1) as tx:
+        tx.state.denied = True
+    await session.say("/status")
     stale_status = session.callback("Проверить запись")
     old_subject = session.subject(1)
     other_subject = session.subject(2)
@@ -451,9 +452,7 @@ async def test_approved_separate_uat_run_preserves_old_state_and_requires_start(
     assert len(session.chat.messages) == before
 
 
-async def test_quota_pauses_safety_without_losing_input_and_showing_the_reason(
-    session, monkeypatch
-):
+async def test_safety_quota_skips_input_and_keeps_draft(session, monkeypatch):
     from conftest import MemoryTransaction
 
     await session.say("Начать запись")
@@ -464,13 +463,11 @@ async def test_quota_pauses_safety_without_losing_input_and_showing_the_reason(
     with monkeypatch.context() as overrides:
         overrides.setattr(MemoryTransaction, "reserve_call", over_budget)
         await session.say("Автобус уехал.")
-        assert session.state().safety == "unknown"
+        assert session.state().safety == "clear"
+        assert not session.state().pending
         assert "Достигнут лимит вызовов" in session.chat.latest()[2]
         assert session.model.ordinary_seen == []
         assert len(session.model.safety_seen) == 1
 
-    await session.press("Повторить проверку")
-    assert session.state().safety == "clear"
-    assert "Достигнут лимит вызовов" not in session.chat.latest()[2]
-    await session.press("Повторить обработку")
+    await session.say("Автобус уехал.")
     assert session.state().draft.fields == {"С": ["Автобус уехал."]}
