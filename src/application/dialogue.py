@@ -142,10 +142,13 @@ def reply_for(state, notice=None, mode=None):
         actions += [(f"Правка {field}", f"edit_{FIELDS.index(field)}") for field in FIELDS]
         if draft.has_situation and not state.ordinary_input and not draft.conflicts:
             actions.insert(0, ("Сохранить", "save"))
-        if not draft.has_situation:
+        if not draft.has_situation and notice != QUESTIONS["С"]:
             text.append(QUESTIONS["С"])
         return "\n\n".join(filter(None, text)), actions
     field = draft.next_field
     if field != "С":
         actions.append(("Пропустить", "skip"))
-    return "\n\n".join(filter(None, [notice, QUESTIONS[field]])), actions
+    question = QUESTIONS[field]
+    if notice == question:
+        notice = None
+    return "\n\n".join(filter(None, [notice, question])), actions

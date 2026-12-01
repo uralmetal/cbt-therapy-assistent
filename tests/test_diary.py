@@ -272,7 +272,7 @@ async def test_quoted_colleague_is_not_the_users_thought(session):
     )
     await session.say(text)
     assert "М" not in session.state().draft.fields
-    assert "Какая мысль" in session.chat.latest()[2]
+    assert session.chat.latest()[2] == "Какая мысль или образ возникли?"
 
 
 async def test_halted_can_reconcile_failed_save_and_exit_without_llm(session):
