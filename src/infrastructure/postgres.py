@@ -33,7 +33,7 @@ class PostgresTransaction:
         )
         return True, bool(existing)
 
-    async def reserve_call(self, kind):
+    async def reserve_call(self):
         # One transaction covers both shared provider limits across subjects and processes.
         await self.connection.execute("SELECT pg_advisory_xact_lock(48577123)")
         cursor = await self.connection.execute(

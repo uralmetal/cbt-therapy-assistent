@@ -119,7 +119,6 @@ def route_text(state, text, new_episode, *, story_review=False):
             return None, "Э"
         if not draft.put("Э", emotions):
             return "Сократите список эмоций.", None
-        draft.observations.pop("Э", None)
         draft.review = True
         draft.edit_field = None
         return None, None
@@ -182,7 +181,6 @@ def route_text(state, text, new_episode, *, story_review=False):
     if story_review and field == "Э" and (emotions := emotion_values(text, named_only=True)):
         if not draft.put("Э", emotions):
             return "Сократите список эмоций.", None
-        draft.observations.pop("Э", None)
         draft.edit_field = None
         return "Записано в поле «Эмоции» — " + " • ".join(emotions), None
     return None, field

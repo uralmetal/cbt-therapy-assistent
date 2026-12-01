@@ -270,17 +270,14 @@ class Diary:
             await self._show(user, notice, mode)
 
     def _editor_draft(self, state, token):
-        draft, shown = state.draft, state.presentation
+        draft, shown = state.draft, self._current_presentation(state)
         if (
             self.prompt_dialogue
             and draft
             and draft.review
             and shown
             and shown.token == token
-            and shown.message_id is not None
             and "editor" in shown.actions
-            and (shown.episode, shown.version, shown.generation)
-            == (draft.episode, draft.version, state.generation)
             and state.safety == "clear"
             and not state.saving
             and not state.ordinary_input
@@ -355,6 +352,19 @@ class Diary:
             state.last_result = "save_failed"
             state.presentation = None
 
+    def _current_presentation(self, state):
+        shown = state.presentation
+        draft = state.draft
+        if (
+            shown is None
+            or shown.message_id is None
+            or shown.generation != state.generation
+            or shown.episode != (draft.episode if draft else None)
+            or shown.version != (draft.version if draft else None)
+        ):
+            return None
+        return shown
+
     def _action(self, state, event):
         if event.callback in {
             "status",
@@ -364,33 +374,24 @@ class Diary:
         } or event.callback.startswith("check:"):
             return event.callback
         token, _, action = event.callback.partition(":")
-        shown = state.presentation
-        draft = state.draft
+        shown = self._current_presentation(state)
         if (
             not shown
             or shown.token != token
             or action not in shown.actions
             or shown.message_id != event.message_id
-            or shown.generation != state.generation
-            or shown.episode != (draft.episode if draft else None)
-            or shown.version != (draft.version if draft else None)
         ):
             return None
         state.presentation = None
         return action
 
     def _shown_confirmation(self, state):
-        shown = state.presentation
-        if not shown or shown.message_id is None or shown.generation != state.generation:
+        shown = self._current_presentation(state)
+        if not shown:
             return None
         if state.draft is None and "start_yes" in shown.actions:
             return "start"
-        if (
-            state.draft
-            and shown.episode == state.draft.episode
-            and shown.version == state.draft.version
-            and "quote_yes" in shown.actions
-        ):
+        if state.draft and "quote_yes" in shown.actions:
             return "quote"
         return None
 
@@ -429,7 +430,7 @@ class Diary:
             and not state.ordinary_input
         ):
             self._resume_dialogue(state, draft)
-        if self.prompt_dialogue and action and action.startswith(("edit_", "accept_", "keep_")):
+        if self.prompt_dialogue and action.startswith(("edit_", "accept_", "keep_")):
             return None, None, None, None
         if action == "skip" and draft.next_field:
             draft.skip(state.clarification.field if state.clarification else draft.next_field)
@@ -468,7 +469,6 @@ class Diary:
                 and original.episode == draft.episode
                 and draft.put(draft.edit_field, values)
             ):
-                draft.observations.pop(draft.edit_field, None)
                 self._finish_text(state, original.input_id)
                 draft.edit_field = None
                 draft.review = True
@@ -505,7 +505,7 @@ class Diary:
                 )
                 if item is None:
                     return
-                if not await tx.reserve_call("safety"):
+                if not await tx.reserve_call():
                     self._skip_safety_input(state, item.input_id, "quota")
                     continue
                 claim = Claim(token=token_urlsafe(16), deadline=self.clock() + LEASE_SECONDS)
@@ -605,7 +605,7 @@ class Diary:
             self._discard_start_proposal(state)
             if START.match(item.text):
                 return input_id, notice
-            if not await tx.reserve_call("router"):
+            if not await tx.reserve_call():
                 return None, self._budget_notice()
             claim = Claim(token=token_urlsafe(16), deadline=self.clock() + LEASE_SECONDS)
             state.ordinary_claim = claim
@@ -737,7 +737,7 @@ class Diary:
 
             field = draft.dialogue_field
             generation, episode, version = state.generation, draft.episode, draft.version
-            if not await tx.reserve_call("ordinary"):
+            if not await tx.reserve_call():
                 return self._budget_notice(), None
             claim = Claim(token=token_urlsafe(16), deadline=self.clock() + LEASE_SECONDS)
             state.ordinary_claim = claim
@@ -879,9 +879,8 @@ class Diary:
             draft_version = draft.version
             edit_field = draft.edit_field
             epoch = state.generation
-            item.episode = draft.episode
             claim = Claim(token=token_urlsafe(16), deadline=self.clock() + LEASE_SECONDS)
-            if not await tx.reserve_call("ordinary"):
+            if not await tx.reserve_call():
                 return self._budget_notice(), None
             state.ordinary_claim = claim
             situation = None if action == "С" else (draft.fields.get("С") or [None])[0]

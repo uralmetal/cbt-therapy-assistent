@@ -484,7 +484,7 @@ async def test_safety_quota_skips_input_and_keeps_draft(session, monkeypatch):
 
     await session.say("Начать запись")
 
-    async def over_budget(self, kind):
+    async def over_budget(_self):
         return False
 
     with monkeypatch.context() as overrides:

@@ -86,7 +86,7 @@ async def test_pg_global_budget_is_shared(session, postgres):
 
         async def reserve(subject):
             async with store.transaction(session.subject(subject)) as tx:
-                return await tx.reserve_call("safety")
+                return await tx.reserve_call()
 
         result = await asyncio.gather(reserve(1), reserve(2))
         assert sorted(result) == [False, True]

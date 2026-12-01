@@ -26,7 +26,7 @@ class MemoryTransaction:
         seen.add(digest)
         return result
 
-    async def reserve_call(self, kind):
+    async def reserve_call(self):
         return True
 
     async def record_save(self, token, attempt_id):

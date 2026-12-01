@@ -292,7 +292,7 @@ async def test_authenticated_editor_updates_one_draft_without_model_calls(sessio
     assert session.state().draft is None
 
 
-async def test_final_buttons_open_authenticated_mini_app(session):
+async def test_final_buttons_open_authenticated_mini_app():
     captured = []
 
     def provider(request):
