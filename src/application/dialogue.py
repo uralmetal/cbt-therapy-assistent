@@ -15,6 +15,20 @@ SAVE_WORDS = {"да", "сохрани", "сохранить", "сохрани з
 EDIT = re.compile(
     r"^(заменить|добавить|удалить)\s+([СМЭР])(?:\s*:\s*(.+))?$", re.IGNORECASE | re.DOTALL
 )
+CARD_HEADINGS = {"С": "СИТУАЦИЯ", "М": "МЫСЛИ", "Э": "ЭМОЦИИ", "Р": "РЕАКЦИЯ"}
+
+
+def card_preview(draft: Draft) -> str:
+    sections = ["Карточка СМЭР"]
+    for field in FIELDS:
+        values = draft.fields.get(field, [])
+        if len(values) > 1 and field in {"М", "Р"}:
+            body = "\n".join(f"• {value}" for value in values)
+        else:
+            separator = ", " if field == "Э" else "\n"
+            body = separator.join(values) or "Не заполнено"
+        sections.append(f"{CARD_HEADINGS[field]}\n{body}")
+    return "\n\n".join(sections)
 
 
 def route_text(state, text, new_episode, *, story_review=False):
@@ -154,8 +168,9 @@ def reply_for(state, notice=None, mode=None, *, free_text_review=False, prompt_d
             ]
         return text, [("Новая запись", "new"), ("Статус", "status")]
     if mode == "cancel":
+        preview = card_preview(draft) if prompt_dialogue else draft.snapshot()
         return (
-            "Отменить текущий черновик?\n\n" + draft.snapshot(),
+            "Отменить текущий черновик?\n\n" + preview,
             [("Подтвердить отмену", "cancel_yes"), ("Вернуться", "view")],
         )
     if prompt_dialogue:
@@ -226,7 +241,7 @@ def prompt_reply(state, notice):
             actions.insert(0, ("Сохранить", "save"))
         else:
             notice = "Укажите ситуацию в редакторе, чтобы сохранить карточку."
-        return "\n\n".join(filter(None, [notice, draft.snapshot()])), actions
+        return "\n\n".join(filter(None, [notice, card_preview(draft)])), actions
 
     actions = [("Отменить запись", "cancel")]
     if state.ordinary_input:

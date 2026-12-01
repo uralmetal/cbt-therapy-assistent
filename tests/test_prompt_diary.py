@@ -67,6 +67,10 @@ async def test_prompt_selects_next_question_and_resumes_after_restart(session):
     assert session.state().draft.fields == {"С": [SITUATION], "Э": ["Досада"]}
     await session.press("К итогу")
     assert set(session.chat.latest()[3]) == {"Сохранить", "Изменить", "Отменить"}
+    assert session.chat.latest()[2] == (
+        f"Карточка СМЭР\n\nСИТУАЦИЯ\n{SITUATION}\n\nМЫСЛИ\nНе заполнено"
+        "\n\nЭМОЦИИ\nДосада\n\nРЕАКЦИЯ\nНе заполнено"
+    )
 
 
 async def test_failed_dialogue_turn_retries_original_input_after_restart(session):
@@ -125,12 +129,21 @@ async def test_authenticated_editor_updates_one_draft_without_model_calls(sessio
         draft = await http.get(url, headers=signed_init())
         assert draft.json()["fields"] == {"С": SITUATION, "М": "", "Э": "", "Р": ""}
         assert draft.headers["cache-control"] == "no-store"
-        fields = {"С": SITUATION, "М": THOUGHT, "Э": "Стыд\nОбида", "Р": ""}
+        fields = {
+            "С": SITUATION,
+            "М": f"{THOUGHT}\nИ что теперь?",
+            "Э": "Стыд\nОбида",
+            "Р": "Встал\nВышел",
+        }
         assert (
             await http.post(url, headers=signed_init(), json={"fields": {"С": ""}})
         ).status_code == 422
         changed = await http.post(url, headers=signed_init(), json={"fields": fields})
         assert changed.json() == {"updated": True, "delivered": True}
+        assert session.chat.latest()[2].endswith(
+            f"МЫСЛИ\n• {THOUGHT}\n• И что теперь?\n\nЭМОЦИИ\nСтыд, Обида"
+            "\n\nРЕАКЦИЯ\n• Встал\n• Вышел"
+        )
         assert (
             await http.post(url, headers=signed_init(), json={"fields": fields})
         ).status_code == 409
