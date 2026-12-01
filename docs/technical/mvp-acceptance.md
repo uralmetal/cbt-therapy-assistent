@@ -9,7 +9,7 @@ SHA кода и стенда, логи и статус повторного не
 | 01 | Личный допущенный, группа и посторонний | L `test_webhook_auth_scope_registration_and_ack` | R регистрация webhook. U доступ допущенного аккаунта открыт |
 | 02 | Старт кнопкой, текстом и восстановление | L `test_returning_user_can_resume_draft_and_open_help_from_menu`, P `test_prompt_dialogue_and_editor_survive_new_postgres_pool` | R `resumed` с новым экземпляром Diary. U01, U14 открыты |
 | 03 | Свободный порядок и уточнение мысли | L `test_prompt_selects_next_question_and_resumes_after_restart`, `test_unextracted_thought_is_confirmed_before_changing_field` | R `ordinary`. U02 открыт |
-| 04 | Одна реплика после кнопки первого старта | L `test_onboarding_short_path_fills_same_first_episode` | R `onboarding`. U01 → U03 открыт |
+| 04 | Одна реплика после кнопки первого старта | L `test_onboarding_short_path_fills_same_first_episode` и `test_multiline_explicit_start_opens_complete_review_in_one_turn` | R `onboarding`. U01 → U03 открыт |
 | 05 | Своя мысль, чужая речь, метка реакции | P `test_pg_saved_experience_requires_ownership_and_consistent_label`, L `test_reply_to_situation_keeps_unmarked_emotions_outside_card` | U05–U06 открыты |
 | 06 | Частичный итог, пустая С, возврат | L `test_partial_review_preserves_pending_quote_confirmation`, P `test_prompt_dialogue_and_editor_survive_new_postgres_pool` | R `resumed`. U07 открыт |
 | 07 | Редактор, подписанные данные, устаревшие токены | L `test_authenticated_editor_updates_one_draft_without_model_calls` | R `editor` через серверный обработчик. U08 для Mini App открыт |
@@ -26,7 +26,7 @@ SHA кода и стенда, логи и статус повторного не
 | 18 | Доставка, дубликат, недоступная БД | L `test_webhook_auth_scope_registration_and_ack`, `test_display_delivery_failure_and_user_isolation`; P `test_pg_delayed_delivery_leaves_subject_unlocked_and_cannot_rebind` | R HTTP и webhook. Падение транспорта L/P |
 | 19 | Проверяемый явный старт, согласие и отказ | L `test_unverified_router_start_requires_confirmation`, `test_router_accepts_natural_intent_but_asks_for_situation`, P `test_story_proposal_survives_postgres_restart` | Ручной вариант предложения U03 открыт |
 | 20 | Гонки, дубли, старые кнопки | P `test_pg_status_can_reconcile_only_expired_matching_save`, `test_pg_delayed_delivery_leaves_subject_unlocked_and_cannot_rebind`, `test_pg_migration_concurrency_restart_and_scoping` | R `editor` и `save`. Гонки P |
-| 21 | Перезапуск окна диалога и повтор ввода | P `test_prompt_dialogue_and_editor_survive_new_postgres_pool`, `test_pg_gemini_timeout_keeps_input_until_explicit_retry_after_restart` | R `resumed`. Повторный пул P |
+| 21 | Перезапуск окна диалога и повтор ввода | P `test_prompt_dialogue_and_editor_survive_new_postgres_pool`, `test_pg_gemini_timeout_keeps_input_until_explicit_retry_after_restart` | R `resumed` и новый процесс `Prompt release restart`. Повторный пул P |
 | 22 | Изоляция двух субъектов | P `test_pg_migration_concurrency_restart_and_scoping` | R `isolation` с виртуальными субъектами. Два живых аккаунта текущего SHA открыты |
 | 23 | Секреты и минимальный контекст | L `test_gemini_uses_separate_prompts_and_minimal_data`, `test_telegram_delivery_error_does_not_echo_request` | R наблюдались обезличенные записи пробы. Полный аудит платформенных логов отдельно |
 | 24 | Свободный синтетический режим после допуска | L `test_free_text_review_accepts_new_wording_only_after_intro`, `test_onboarding_examples_are_available_before_starting_first_record` | R профиль активен. U01 открыт |
