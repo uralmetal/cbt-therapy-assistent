@@ -371,3 +371,27 @@ async def test_onboarding_short_path_fills_same_first_episode(session):
     await session.say(f"Хочу сделать запись. {content}")
     assert session.state().draft.episode == episode
     session.model.converse.assert_awaited_once()
+
+
+async def test_multiline_explicit_start_opens_complete_review_in_one_turn(session):
+    enable_prompt(session)
+    content = (
+        "Ситуация — На станции отменили поезд.\nМоя мысль — Опоздаю.\n"
+        "Мои эмоции — досада.\nМоя реакция — Проверил расписание."
+    )
+    session.model.route_start = AsyncMock()
+    session.model.converse = AsyncMock(
+        return_value=turn(
+            [
+                ("С", SITUATION),
+                ("М", "Опоздаю."),
+                ("Э", "досада"),
+                ("Р", "Проверил расписание."),
+            ]
+        )
+    )
+    await session.say(f"Я хочу сделать запись\n{content}")
+    assert session.state().draft.complete
+    assert "Сохранить" in session.chat.latest()[3]
+    session.model.converse.assert_awaited_once()
+    session.model.route_start.assert_not_awaited()

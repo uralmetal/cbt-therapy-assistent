@@ -38,6 +38,9 @@ _OTHER_ACTOR = re.compile(
     re.IGNORECASE,
 )
 _DROPPED_NEGATION = re.compile(r"\b(?:не\s+(?!только\b)|ни\s+)(?:[\w-]+\s+){0,2}$", re.IGNORECASE)
+_ADDRESSED_IMPERATIVE = re.compile(
+    r"^(?:ты|вы)\b[^.!?;\n]*\bне\s+[а-яё]+(?:й|йте|ь|ьте)\b", re.IGNORECASE
+)
 _SECTION = re.compile(
     r"(?<!\w)(?:(?P<s>с(?=\s*:)|(?:у меня произошла следующая )?ситуация|"
     r"случилась такая ситуация)|"
@@ -201,6 +204,7 @@ def _matching_heading(prefix, field):
 
 
 def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
+    excerpt = source[start:end]
     clause = re.split(r"[.!?;\n]", source[:start])[-1]
     before_conjunction = re.split(r",|\s+(?:и|но|а|затем|потом)\s+", clause, flags=re.IGNORECASE)[
         -1
@@ -208,8 +212,14 @@ def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
     subordinate = re.match(r"\s*(?:что|будто)\b", before_conjunction, re.IGNORECASE)
     attributed = clause if subordinate else before_conjunction
     attributed = _SECTION.split(attributed)[-1]
+    spoken_reaction = (
+        field == "Р"
+        and _matching_heading(before_conjunction, field)
+        and _ADDRESSED_IMPERATIVE.match(excerpt)
+    )
     if _DROPPED_NEGATION.search(before_conjunction) or (
-        _OTHER_ACTOR.match(attributed + source[start:end])
+        not spoken_reaction
+        and _OTHER_ACTOR.match(attributed + excerpt)
         and (field in {"Э", "Р"} or re.search(r"\b(?:что|будто)\b", attributed, re.IGNORECASE))
     ):
         return True
@@ -253,7 +263,6 @@ def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
         or not (own_intro or re.match(r"^\s*(?:я|мне|меня)\b", before, re.IGNORECASE))
     ):
         return True
-    excerpt = source[start:end]
     return any(
         re.match(r"\s*(?:,?\s+что\b|[:—–])", excerpt[verb.end() :], re.IGNORECASE)
         for verb in _REPORTED.finditer(excerpt)

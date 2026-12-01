@@ -640,7 +640,7 @@ class Diary:
             if intent.kind == "start" and verified_start_prefix(current.text, intent.prefix):
                 current.content_start = len(intent.prefix)
                 self._open_story(state, current)
-                if not current.text[current.content_start :].strip(" .,:;!?—–-"):
+                if not current.text[current.content_start :].strip(" \t\r\n.,:;!?—–-"):
                     self._finish_text(state, input_id)
                     return None, None
                 return input_id, None
@@ -723,7 +723,7 @@ class Diary:
                 if draft.fields or draft.dialogue or draft.review or draft.dialogue_question:
                     self._finish_text(state, input_id)
                     return "Сначала сохраните или отмените текущую запись.", None
-                text = text[start.end() :].lstrip(" .,:;!?—–-")
+                text = text[start.end() :].lstrip(" \t\r\n.,:;!?—–-")
                 item.content_start = len(item.text) - len(text)
 
             if not text:

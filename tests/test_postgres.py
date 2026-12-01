@@ -493,6 +493,7 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
         ("Э", "Я не испытывал досады.", "досады", None),
         ("Р", "Я не проверил расписание.", "проверил расписание", None),
         ("Р", "Я не проверил расписание.", "не проверил расписание", "не проверил расписание"),
+        ("Р", "Моя реакция — Ты мне не командуй!", "Ты мне не командуй!", "Ты мне не командуй!"),
     ],
 )
 async def test_pg_saved_experience_requires_ownership_and_consistent_label(
