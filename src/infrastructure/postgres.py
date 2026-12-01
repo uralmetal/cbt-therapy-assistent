@@ -187,7 +187,11 @@ class PostgresStore:
                     "SELECT version FROM cbt.schema_migration ORDER BY version"
                 )
                 versions = [row[0] for row in await cursor.fetchall()]
-                if versions not in (["0001", "0002"], ["0001", "0002", "0003"]):
+                if versions not in (
+                    ["0001", "0002"],
+                    ["0001", "0002", "0003"],
+                    ["0001", "0002", "0003", "0004"],
+                ):
                     return False
                 await connection.execute("SELECT 1 FROM cbt.uat_rehearsal_authorization LIMIT 0")
                 return True

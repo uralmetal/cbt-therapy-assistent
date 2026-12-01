@@ -308,7 +308,7 @@ async def test_same_account_rehearsal_requires_operator_and_preserves_halted_run
 
     store = PostgresStore(postgres, 60, 1000)
     await store.open()
-    source, closed, rehearsal = (session.subject(user) for user in (1, 2, 3))
+    source, closed, rehearsal, next_rehearsal = (session.subject(user) for user in (1, 2, 3, 4))
     try:
         async with store.transaction(source) as tx:
             tx.state.denied = True
@@ -343,6 +343,28 @@ async def test_same_account_rehearsal_requires_operator_and_preserves_halted_run
         await session.press("Новая запись")
         async with store.transaction(rehearsal) as tx:
             assert tx.state.draft and not tx.state.halted
+        async with store.transaction(rehearsal) as tx:
+            tx.state.halted = True
+        async with await psycopg.AsyncConnection.connect(postgres) as db:
+            await db.execute(
+                "INSERT INTO cbt.uat_rehearsal_authorization "
+                "(source_subject_id, approved_run_id, destination_subject_id) VALUES (%s,%s,%s)",
+                (source, "next-approved", next_rehearsal),
+            )
+        assert await store.approved_uat_rehearsal(source, closed, "approved") == rehearsal
+        assert await store.approved_uat_rehearsal(source, closed, "next-approved") == next_rehearsal
+
+        old_callback = session.callback("Отменить запись")
+        session.diary.uat_run = (source, next_rehearsal)
+        await session.diary.handle(old_callback)
+        async with store.transaction(next_rehearsal) as tx:
+            assert tx.state.generation == 0 and tx.state.draft is None
+        await session.say("/start")
+        await session.press("Новая запись")
+        async with store.transaction(next_rehearsal) as tx:
+            assert tx.state.draft and not tx.state.halted
+        async with store.transaction(rehearsal) as tx:
+            assert tx.state.halted and tx.state.draft
         async with store.transaction(closed) as tx:
             assert tx.state.halted and tx.state.draft is None
         async with store.transaction(source) as tx:
