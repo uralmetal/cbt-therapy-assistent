@@ -151,6 +151,7 @@ async def test_reply_to_situation_keeps_unmarked_emotions_outside_card(session):
     session.model.extract_story.assert_awaited_once_with(response, "С", None, edit=False)
     assert session.state().draft.fields == {"С": [situation]}
     assert "вне карточки" in session.chat.latest()[2]
+    assert "общее описание переживания" in session.chat.latest()[2]
     assert "Какая мысль" in session.chat.latest()[2]
 
     first = "Он считает меня некомпетентной"

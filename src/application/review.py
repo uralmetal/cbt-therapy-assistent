@@ -96,7 +96,7 @@ def emotion_values(text, *, named_only=False):
     if not text or re.search(r"\b(?:не испытывал|не чувствовал|не|ни)\b", text, re.IGNORECASE):
         return []
     parts = [part.strip() for part in re.split(r"\s*(?:[,;•]|\bи\b)\s*", text) if part.strip()]
-    if parts and all(_EMOTION_TERM.fullmatch(part) for part in parts):
+    if parts and all(_is_emotion_value(part) for part in parts):
         return parts
     if named_only or not parts:
         return []
@@ -108,6 +108,21 @@ def emotion_values(text, *, named_only=False):
     ):
         return parts
     return []
+
+
+def _is_emotion_value(text):
+    if _EMOTION_TERM.fullmatch(text):
+        return True
+    name, separator, target = text.partition(" на ")
+    if not separator:
+        name, separator, target = text.partition(" за ")
+    return bool(
+        separator
+        and _EMOTION_TERM.fullmatch(name)
+        and re.fullmatch(
+            r"(?:себя|себе|него|не[её]|них|меня|тебя|нем|нём|ней)", target, re.IGNORECASE
+        )
+    )
 
 
 def clarification_text(item, observation=None):
@@ -320,11 +335,17 @@ def apply_story(draft, source, result, field, *, edit):
         notice = f"Записано в поле «{_LABEL[field]}» — " + " • ".join(updated.fields[field])
     if noticed:
         fragments = ", ".join(
-            f"«{quote}» ({_LABEL[label].lower()})" for label, quote in noticed.items()
+            f"«{quote}» ({_observation_label(label, quote)})" for label, quote in noticed.items()
         )
         observation = f"Ещё вы упомянули {fragments}. Пока оставлю это вне карточки."
         notice = "\n\n".join(filter(None, [notice, observation]))
     return updated, question, notice
+
+
+def _observation_label(field, quote):
+    if field == "Э" and (_FEELING_REPORT.search(quote) or _GENERIC_FEELING.fullmatch(quote)):
+        return "общее описание переживания"
+    return _LABEL[field].lower()
 
 
 def apply_confirmed_quote(draft, clarification):
