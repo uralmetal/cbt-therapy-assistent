@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from src.application.dialogue import reply_for, route_text
 from src.application.ports import Chat, Model, ProviderUnavailable, StorageUnavailable, Store
+from src.application.review import NO, YES, apply_confirmed_quote, apply_story
 from src.domain.dialogue import FIELDS, QUESTIONS, START, Draft, checked_spans, clearly_ambiguous
 from src.domain.events import Event, subject_key
 from src.domain.state import Claim, IncomingText, Presentation, SaveIntent
@@ -52,6 +53,7 @@ class Diary:
         *,
         uat_run=None,
         free_text_review=False,
+        story_review=False,
     ):
         self.store = store
         self.model = model
@@ -61,6 +63,7 @@ class Diary:
         self.clock = clock
         self.uat_run = uat_run
         self.free_text_review = free_text_review
+        self.story_review = story_review
 
     def _run_subject(self, user):
         if self.uat_run and subject_key(user, self.fingerprint_key) == self.uat_run[0]:
@@ -134,6 +137,7 @@ class Diary:
                 elif len(state.pending) >= MAX_PENDING:
                     rejection = "Сейчас обрабатываются другие реплики. Эта реплика пропущена."
                 else:
+                    confirmation = self._shown_confirmation(state) if self.story_review else None
                     state.generation += 1
                     state.presentation = None
                     state.ordinary_claim = None
@@ -153,6 +157,7 @@ class Diary:
                         safety="queued",
                         epoch=state.generation,
                         episode=state.draft.episode if state.draft else None,
+                        confirmation=confirmation if not conflict else None,
                     )
                     if not only:
                         state.ordinary_input = key
@@ -207,6 +212,8 @@ class Diary:
             async with self._transaction(user) as tx:
                 await self._reconcile(tx)
                 notice = self._status_notice(tx.state)
+        if run_input and self.story_review:
+            run_input, notice = await self._route_start(user, run_input, notice, explicit_retry)
         if run_input:
             notice, mode = await self._apply_text(user, run_input, notice, mode, explicit_retry)
         if save:
@@ -287,8 +294,33 @@ class Diary:
         state.presentation = None
         return action
 
+    def _shown_confirmation(self, state):
+        shown = state.presentation
+        if not shown or shown.message_id is None or shown.generation != state.generation:
+            return None
+        if state.draft is None and "start_yes" in shown.actions:
+            return "start"
+        if (
+            state.draft
+            and shown.episode == state.draft.episode
+            and shown.version == state.draft.version
+            and "quote_yes" in shown.actions
+        ):
+            return "quote"
+        return None
+
     def _callback(self, state, action):
         draft = state.draft
+        if action == "start_yes" and draft is None:
+            return None, None, self._accept_start_proposal(state), None
+        if action in {"new", "start_no"} and state.proposed_start:
+            self._discard_start_proposal(state)
+        if action == "quote_yes" and draft:
+            apply_confirmed_quote(draft, state.clarification)
+            state.clarification = None
+        if action == "quote_no" and draft and state.clarification:
+            draft.skip(state.clarification.field)
+            state.clarification = None
         if action == "new" and draft is None:
             state.draft = Draft(episode=str(uuid4()))
         if action == "discard":
@@ -306,12 +338,14 @@ class Diary:
             draft.review = True
             draft.edit_field = None
         if action == "skip" and draft.next_field:
-            draft.skip(draft.next_field)
+            draft.skip(state.clarification.field if state.clarification else draft.next_field)
+            state.clarification = None
         if action == "cancel":
             return None, "cancel", None, None
         if action == "cancel_yes":
             state.draft = None
             state.last_result = "cancelled"
+            state.clarification = None
             state.pending.clear()
             state.ordinary_claim = state.ordinary_input = None
         if action.startswith(("edit_", "accept_", "keep_")):
@@ -319,6 +353,7 @@ class Diary:
             field = FIELDS[int(index)]
             if operation == "edit":
                 draft.edit_field = field
+                state.clarification = None
             elif operation == "accept" and field in draft.conflicts:
                 draft.put(field, draft.conflicts[field])
             elif operation == "keep":
@@ -338,6 +373,7 @@ class Diary:
             and draft.has_situation
             and not state.ordinary_input
             and not draft.conflicts
+            and not state.clarification
             and draft.edit_field is None
         ):
             intent = SaveIntent(
@@ -401,21 +437,131 @@ class Diary:
         if state.safety_notice != "threat":
             state.safety_notice = reason
 
+    def _ready_input(self, state, input_id):
+        item = state.pending.get(input_id)
+        if (
+            not item
+            or item.safety_only
+            or item.safety != "clear"
+            or state.safety != "clear"
+            or state.saving
+            or state.ordinary_claim
+            or state.ordinary_input != input_id
+            or item.episode != (state.draft.episode if state.draft else None)
+        ):
+            return None
+        return item
+
+    def _discard_start_proposal(self, state):
+        if state.proposed_start:
+            state.pending.pop(state.proposed_start, None)
+            state.proposed_start = None
+
+    def _accept_start_proposal(self, state):
+        item = state.pending.get(state.proposed_start)
+        if not item or item.safety != "clear" or state.ordinary_input:
+            return None
+        state.proposed_start = None
+        self._open_story(state, item)
+        return item.input_id
+
+    def _open_story(self, state, item):
+        state.draft = Draft(episode=str(uuid4()))
+        item.episode = state.draft.episode
+        item.epoch = state.generation
+        item.whole_story = True
+        state.ordinary_input = item.input_id
+
+    async def _route_start(self, user, input_id, notice, explicit_retry):
+        async with self._transaction(user) as tx:
+            state = tx.state
+            self._expire(state)
+            item = self._ready_input(state, input_id)
+            if not item or (item.epoch != state.generation and not explicit_retry):
+                return input_id, notice
+            command = item.text.casefold().strip(".!? ")
+            if state.draft:
+                if command in YES | NO and item.confirmation == "quote" and state.clarification:
+                    if command in YES:
+                        apply_confirmed_quote(state.draft, state.clarification)
+                    else:
+                        state.draft.skip(state.clarification.field)
+                    state.clarification = None
+                    self._finish_text(state, input_id)
+                    return None, None
+                if command in YES | NO and (state.clarification or not state.draft.review):
+                    self._finish_text(state, input_id)
+                    return None, None
+                return input_id, notice
+
+            if command in YES | NO and item.confirmation == "start" and state.proposed_start:
+                self._finish_text(state, input_id)
+                if command in YES:
+                    return self._accept_start_proposal(state), None
+                self._discard_start_proposal(state)
+                return None, None
+            if command in {"/start", "/help", "/status"}:
+                return input_id, notice
+            self._discard_start_proposal(state)
+            if START.match(item.text):
+                return input_id, notice
+            if not await tx.reserve_call("router"):
+                return None, self._budget_notice()
+            claim = Claim(token=token_urlsafe(16), deadline=self.clock() + LEASE_SECONDS)
+            state.ordinary_claim = claim
+            generation = state.generation
+        try:
+            intent = await self.model.route_start(item.text)
+        except ProviderUnavailable:
+            intent = None
+        async with self._transaction(user) as tx:
+            state = tx.state
+            self._expire(state)
+            if (
+                state.ordinary_claim != claim
+                or state.generation != generation
+                or state.safety != "clear"
+                or state.saving
+                or state.draft
+            ):
+                return None, None
+            state.ordinary_claim = None
+            current = self._ready_input(state, input_id)
+            if current is None:
+                return None, None
+            if intent is None:
+                return None, self._retry_notice()
+            if intent.kind == "start":
+                if intent.prefix and not current.text.startswith(intent.prefix):
+                    return None, self._retry_notice()
+                current.content_start = len(intent.prefix)
+                self._open_story(state, current)
+                if not current.text[current.content_start :].strip(" .,:;!?—–-"):
+                    self._finish_text(state, input_id)
+                    return None, None
+                return input_id, None
+            if intent.kind == "suggest":
+                state.ordinary_input = None
+                state.proposed_start = input_id
+                return None, None
+            self._finish_text(state, input_id)
+            return None, "Могу помочь составить СМЭР-карточку. Начните с кнопки «Новая запись»."
+
+    def _budget_notice(self):
+        return (
+            "Достигнут лимит вызовов стенда. Реплика сохранена для обработки. "
+            "Позже нажмите «Повторить обработку» или откажитесь от реплики."
+        )
+
+    def _retry_notice(self):
+        return "Не удалось обработать реплику. Повторите обработку или откажитесь от неё."
+
     async def _apply_text(self, user, input_id, notice, mode, explicit_retry):
         async with self._transaction(user) as tx:
             state = tx.state
             self._expire(state)
-            item = state.pending.get(input_id)
-            if (
-                not item
-                or item.safety_only
-                or item.safety != "clear"
-                or state.safety != "clear"
-                or state.saving
-                or state.ordinary_claim
-                or state.ordinary_input != input_id
-                or item.episode != (state.draft.episode if state.draft else None)
-            ):
+            item = self._ready_input(state, input_id)
+            if item is None:
                 return notice, mode
             # A newly accepted second text revokes automatic handling of the first.
             if item.epoch != state.generation and not explicit_retry:
@@ -424,8 +570,13 @@ class Diary:
             action = item.target_field
             if action is None:
                 had_draft = state.draft is not None
+                before_version = state.draft.version if state.draft else None
+                if item.whole_story:
+                    content = content.lstrip(" .,:;!?—–-")
                 notice, action = route_text(state, content, str(uuid4()))
                 if action not in FIELDS:
+                    if state.draft and state.draft.version != before_version:
+                        state.clarification = None
                     self._finish_text(state, input_id)
                     return notice, action
                 if not had_draft and (start := START.match(content)):
@@ -433,15 +584,20 @@ class Diary:
                     item.content_start = len(item.text) - len(content)
                 item.target_field = action
                 item.explicit_edit = state.draft.edit_field == action
+                if self.story_review and not item.explicit_edit and not state.draft.has_situation:
+                    item.whole_story = True
+                item.episode = state.draft.episode
             draft = state.draft
             if draft.edit_field not in {None, action} or (
-                not item.explicit_edit and (action in draft.fields or action in draft.skipped)
+                not item.explicit_edit
+                and (not state.clarification or state.clarification.field != action)
+                and (action in draft.fields or action in draft.skipped)
             ):
                 return (
                     "Исходное поле изменилось. Укажите правку или откажитесь от принятой реплики.",
                     None,
                 )
-            if clearly_ambiguous(content, action):
+            if not self.story_review and clearly_ambiguous(content, action):
                 self._finish_text(state, input_id)
                 return QUESTIONS[action], None
             draft_version = draft.version
@@ -450,18 +606,20 @@ class Diary:
             item.episode = draft.episode
             claim = Claim(token=token_urlsafe(16), deadline=self.clock() + LEASE_SECONDS)
             if not await tx.reserve_call("ordinary"):
-                return (
-                    (
-                        "Достигнут лимит вызовов. Реплика сохранена для обработки. "
-                        "Позже нажмите «Повторить обработку» или откажитесь от реплики."
-                    ),
-                    None,
-                )
+                return self._budget_notice(), None
             state.ordinary_claim = claim
             situation = None if action == "С" else (draft.fields.get("С") or [None])[0]
         try:
-            result = await self.model.extract(content, action, situation)
-            values = checked_spans(result, content, action, allow_related=not item.explicit_edit)
+            if self.story_review:
+                field = None if item.whole_story else action
+                result = await self.model.extract_story(
+                    content, field, situation, edit=item.explicit_edit
+                )
+            else:
+                result = await self.model.extract(content, action, situation)
+                values = checked_spans(
+                    result, content, action, allow_related=not item.explicit_edit
+                )
         except (ProviderUnavailable, ValueError):
             result = None
         async with self._transaction(user) as tx:
@@ -481,11 +639,17 @@ class Diary:
                 return None, None
             state.ordinary_claim = None
             if result is None:
-                return (
-                    "Не удалось обработать реплику. Повторите обработку или откажитесь от неё.",
-                    None,
-                )
+                return self._retry_notice(), None
             self._finish_text(state, input_id)
+            if self.story_review:
+                if result.other_episode:
+                    if current.fields:
+                        return "Сначала завершите текущую запись или подтвердите её отмену.", None
+                    return "В рассказе несколько событий. Какое из них хотите разобрать?", None
+                state.draft, state.clarification = apply_story(
+                    current, content, result, field, edit=item.explicit_edit
+                )
+                return None, None
             if result.verdict == "other_episode":
                 return "Сначала завершите текущую запись или подтвердите её отмену.", None
             if result.verdict == "ambiguous":
@@ -523,6 +687,7 @@ class Diary:
                 or state.ordinary_input
                 or not draft.has_situation
                 or draft.conflicts
+                or state.clarification
             ):
                 await self._reconcile(tx)
                 return
@@ -531,6 +696,7 @@ class Diary:
             state.last_saved = intent.attempt_id
             state.last_result = "saved"
             state.draft = state.saving = state.presentation = None
+            state.clarification = None
 
     async def _show(self, user, notice, mode):
         async with self._transaction(user) as tx:

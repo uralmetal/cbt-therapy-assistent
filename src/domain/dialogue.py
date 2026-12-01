@@ -110,7 +110,7 @@ def clearly_ambiguous(text: str, field: SmerField) -> bool:
         return True
     if field == "Э" and re.search(r"\b(?:чувствую|чувствовал[аи]?)\s*,?\s+что\b", normalized):
         return True
-    if _FIRST_PERSON_QUOTE.fullmatch(normalized):
+    if field == "С" or _FIRST_PERSON_QUOTE.fullmatch(normalized):
         return False
     return bool(
         _FOREIGN_SPEECH.search(normalized)

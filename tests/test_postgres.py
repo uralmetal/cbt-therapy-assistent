@@ -373,3 +373,44 @@ async def test_same_account_rehearsal_requires_operator_and_preserves_halted_run
             assert tx.state.denied
     finally:
         await store.close()
+
+
+async def test_story_proposal_survives_postgres_restart(session, postgres):
+    from unittest.mock import AsyncMock
+
+    from src.domain.review import QuotedValue, StartIntent, StoryExtraction
+
+    text = "В придуманном городе остановился трамвай."
+    session.model.route_start = AsyncMock(return_value=StartIntent(kind="suggest", prefix=""))
+    session.model.extract_story = AsyncMock(
+        return_value=StoryExtraction(
+            other_episode=False,
+            values=[QuotedValue(field="С", quote=text)],
+            clarification=None,
+        )
+    )
+    first = PostgresStore(postgres, 60, 1000)
+    await first.open()
+    session.store = first
+    session.restart()
+    session.diary.story_review = True
+    try:
+        await session.say(text)
+        assert "Оформить" in session.chat.latest()[3]
+    finally:
+        await first.close()
+
+    second = PostgresStore(postgres, 60, 1000)
+    await second.open()
+    session.store = second
+    session.restart()
+    session.diary.story_review = True
+    try:
+        await session.press("Оформить")
+        session.model.extract_story.assert_awaited_once_with(text, None, None, edit=False)
+        async with second.transaction(session.subject(1)) as tx:
+            assert tx.state.draft.fields == {"С": [text]}
+            assert tx.state.proposed_start is None
+            assert not tx.state.pending
+    finally:
+        await second.close()

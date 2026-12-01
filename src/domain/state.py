@@ -3,6 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from src.domain.dialogue import Draft, SmerField
+from src.domain.review import Clarification
 
 SafetyStatus = Literal["clear", "pending", "unknown", "halted"]
 
@@ -23,6 +24,8 @@ class IncomingText(BaseModel):
     content_start: int = 0
     target_field: SmerField | None = None
     explicit_edit: bool = False
+    whole_story: bool = False
+    confirmation: Literal["start", "quote"] | None = None
 
 
 class Presentation(BaseModel):
@@ -49,6 +52,8 @@ class Subject(BaseModel):
     halted: bool = False
     denied: bool = False
     draft: Draft | None = None
+    proposed_start: str | None = None
+    clarification: Clarification | None = None
     safety_claim: Claim | None = None
     safety_input: str | None = None
     safety_notice: Literal["threat", "unavailable", "quota"] | None = None

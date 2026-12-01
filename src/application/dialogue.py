@@ -1,5 +1,6 @@
 import re
 
+from src.application.review import clarification_text
 from src.domain.dialogue import (
     FIELDS,
     QUESTIONS,
@@ -81,8 +82,9 @@ def route_text(state, text, new_episode):
                 None,
             )
         return None, None
-    field = draft.edit_field or draft.next_field
-    if (draft.review and not draft.edit_field) or field is None:
+    clarification = state.clarification
+    field = draft.edit_field or (clarification.field if clarification else draft.next_field)
+    if (draft.review and not (draft.edit_field or clarification)) or field is None:
         return "Выберите поле для правки или передайте размеченные поля.", None
     return None, field
 
@@ -96,6 +98,11 @@ def reply_for(state, notice=None, mode=None, *, free_text_review=False):
         )
         return text, [("Проверить запись", "status")]
     draft = state.draft
+    if not draft and state.proposed_start and not state.ordinary_input:
+        return "Оформить этот рассказ как СМЭР-запись?", [
+            ("Оформить", "start_yes"),
+            ("Отмена", "start_no"),
+        ]
     if not draft:
         intro = (
             "Учебный дневник СМЭР. Опишите вымышленную ситуацию своими словами."
@@ -120,6 +127,14 @@ def reply_for(state, notice=None, mode=None, *, free_text_review=False):
     actions = [("Отменить запись", "cancel"), ("Показать карточку", "view")]
     if state.ordinary_input:
         actions += [("Повторить обработку", "continue"), ("Отказаться от реплики", "discard")]
+    if state.clarification and not state.ordinary_input and not draft.conflicts:
+        question = state.clarification
+        if question.quote:
+            actions.extend([("Подтвердить", "quote_yes"), ("Пропустить фрагмент", "quote_no")])
+        elif question.field != "С":
+            actions.append(("Пропустить", "skip"))
+        parts = [notice, draft.snapshot() if draft.fields else None, clarification_text(question)]
+        return "\n\n".join(filter(None, dict.fromkeys(parts))), actions
     if draft.edit_field:
         if state.ordinary_input:
             actions.append(("Внести принятую реплику в это поле", "use_input"))
@@ -142,7 +157,12 @@ def reply_for(state, notice=None, mode=None, *, free_text_review=False):
                 ]
             )
         actions += [(f"Правка {field}", f"edit_{FIELDS.index(field)}") for field in FIELDS]
-        if draft.has_situation and not state.ordinary_input and not draft.conflicts:
+        if (
+            draft.has_situation
+            and not state.ordinary_input
+            and not draft.conflicts
+            and not state.clarification
+        ):
             actions.insert(0, ("Сохранить", "save"))
         if not draft.has_situation and notice != QUESTIONS["С"]:
             text.append(QUESTIONS["С"])

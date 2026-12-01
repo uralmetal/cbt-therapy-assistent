@@ -100,3 +100,54 @@ async def run_render_probe(store, model, admit, key, probe_id):
                 LOG.info("Gemini smoke acknowledgement: %s", "PASS" if acknowledged else "FAIL")
         except StorageUnavailable:
             LOG.warning("Gemini smoke %s failed: storage unavailable", name)
+
+
+async def run_story_render_probe(store, model, key, probe_id):
+    """Check both ways of starting a story against the real model without sending Telegram messages."""
+    story = (
+        "На учебной станции объявили, что поезд отменён. "
+        "Моя мысль в тот момент — придётся выбрать другой маршрут. "
+        "Моя эмоция — досада. Моя реакция — я сел на скамейку."
+    )
+    explicit = "Я хочу сделать новую запись в дневнике. " + story
+    chat = ProbeChat()
+    diary = Diary(store, model, chat, {story, explicit}.__contains__, key, story_review=True)
+    for name, text in (("explicit", explicit), ("confirmed", story)):
+        fixture_key = sha256(f"{probe_id}:story:{name}".encode()).digest()
+        user = (1 << 62) | int.from_bytes(fixture_key[:7], "big")
+        subject = subject_key(user, key)
+        try:
+            async with store.transaction(subject) as transaction:
+                if transaction.state.generation:
+                    LOG.info("Story smoke %s skipped: this run was already started", name)
+                    continue
+            await diary.handle(Event(1, user, 1, text=text))
+            async with store.transaction(subject) as transaction:
+                proposed = (
+                    bool(transaction.state.proposed_start) and transaction.state.draft is None
+                )
+            if name == "confirmed" and proposed and "Оформить" in chat.buttons:
+                await diary.handle(
+                    Event(2, user, chat.message_id, callback=chat.buttons["Оформить"])
+                )
+            async with store.transaction(subject) as transaction:
+                state = transaction.state
+                passed = (
+                    state.draft is not None
+                    and set(state.draft.fields) == {"С", "М", "Э", "Р"}
+                    and all(
+                        quote in story for values in state.draft.fields.values() for quote in values
+                    )
+                    and "Сохранить" in chat.buttons
+                    and not state.proposed_start
+                    and not state.last_saved
+                )
+                LOG.info(
+                    "Story smoke %s: %s (%s fields, proposed=%s)",
+                    name,
+                    "PASS" if passed else "FAIL",
+                    len(state.draft.fields) if state.draft else 0,
+                    proposed,
+                )
+        except StorageUnavailable:
+            LOG.warning("Story smoke %s failed: storage unavailable", name)

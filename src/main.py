@@ -17,7 +17,7 @@ from src.application.service import Diary
 from src.domain.events import subject_key
 from src.infrastructure.postgres import PostgresStore, migrate
 from src.infrastructure.providers import Gemini, Telegram
-from src.infrastructure.render_probe import run_render_probe
+from src.infrastructure.render_probe import run_render_probe, run_story_render_probe
 from src.interfaces.http import create_app
 
 
@@ -104,6 +104,9 @@ def app_factory():
     free_text_review = os.environ.get("CBT_SYNTHETIC_FREE_TEXT_REVIEW", "0").strip()
     if free_text_review not in {"0", "1"}:
         raise ValueError("invalid synthetic review mode")
+    story_review = os.environ.get("CBT_STORY_REVIEW", "0").strip()
+    if story_review not in {"0", "1"}:
+        raise ValueError("invalid story review mode")
     diary = Diary(
         store,
         gemini,
@@ -112,6 +115,7 @@ def app_factory():
         key,
         uat_run=uat_run,
         free_text_review=free_text_review == "1",
+        story_review=story_review == "1",
     )
     probe_id = os.environ.get("CBT_RENDER_PROBE_ID", "").strip()
 
@@ -127,6 +131,8 @@ def app_factory():
             )
             if diary.free_text_review:
                 log.info("Synthetic free-text review enabled for approved Telegram accounts")
+            if diary.story_review:
+                log.info("Intent routing and whole-story extraction enabled")
             if uat_run:
                 if rehearsal_id:
                     destination = await store.approved_uat_rehearsal(*uat_run, rehearsal_id)
@@ -152,7 +158,10 @@ def app_factory():
                 log.info("Telegram webhook verified by Bot API")
             if probe_id:
                 log.info("Gemini smoke model=%s", gemini.model)
-                await run_render_probe(store, gemini, admit, key, probe_id)
+                if diary.story_review:
+                    await run_story_render_probe(store, gemini, key, probe_id)
+                else:
+                    await run_render_probe(store, gemini, admit, key, probe_id)
             yield
         finally:
             await store.close()

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from src.application.ports import ProviderUnavailable
 from src.domain.dialogue import MAX_FIELD, Extraction, SmerField, Span
+from src.domain.review import StartIntent, StoryExtraction
 
 LOG = logging.getLogger("uvicorn.error")
 PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
@@ -40,6 +41,8 @@ class Gemini:
         )
         self.extract_prompt = (PROMPTS / "extract.md").read_text(encoding="utf-8")
         self.safety_prompt = (PROMPTS / "safety.md").read_text(encoding="utf-8")
+        self.intent_prompt = (PROMPTS / "intent.md").read_text(encoding="utf-8")
+        self.story_prompt = (PROMPTS / "story.md").read_text(encoding="utf-8")
 
     async def safety(self, text):
         result = await self._generate(self.safety_prompt, {"text": text}, SafetyResult)
@@ -68,6 +71,16 @@ class Gemini:
                 )
             )
         return Extraction(verdict=result.verdict, spans=spans)
+
+    async def route_start(self, text):
+        return await self._generate(self.intent_prompt, {"text": text}, StartIntent)
+
+    async def extract_story(self, text, field, situation, *, edit):
+        return await self._generate(
+            self.story_prompt,
+            {"text": text, "field": field, "situation": situation, "edit": edit},
+            StoryExtraction,
+        )
 
     async def _generate(self, prompt, data, schema):
         import asyncio

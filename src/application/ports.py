@@ -2,6 +2,7 @@ from contextlib import AbstractAsyncContextManager
 from typing import Protocol
 
 from src.domain.dialogue import Extraction, SmerField
+from src.domain.review import StartIntent, StoryExtraction
 from src.domain.state import Subject
 
 
@@ -38,6 +39,12 @@ class Model(Protocol):
     async def safety(self, text: str) -> bool: ...
 
     async def extract(self, text: str, field: SmerField, situation: str | None) -> Extraction: ...
+
+    async def route_start(self, text: str) -> StartIntent: ...
+
+    async def extract_story(
+        self, text: str, field: SmerField | None, situation: str | None, *, edit: bool
+    ) -> StoryExtraction: ...
 
 
 class Chat(Protocol):
