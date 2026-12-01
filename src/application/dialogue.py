@@ -16,6 +16,18 @@ EDIT = re.compile(
     r"^(заменить|добавить|удалить)\s+([СМЭР])(?:\s*:\s*(.+))?$", re.IGNORECASE | re.DOTALL
 )
 CARD_HEADINGS = {"С": "СИТУАЦИЯ", "М": "МЫСЛИ", "Э": "ЭМОЦИИ", "Р": "РЕАКЦИЯ"}
+ONBOARDING_INTRO = (
+    "Дневник СМЭР\n\n"
+    "Здесь можно разобрать один эпизод по четырём полям.\n\n"
+    "Ситуация — что произошло.\n"
+    "Мысли — что пришло вам в голову.\n"
+    "Эмоции — что вы почувствовали.\n"
+    "Реакция — что вы сделали или ощутили в теле.\n\n"
+    "Расскажите всё сразу или по частям. ИИ соберёт черновик, уточнит недостающее "
+    "и покажет карточку перед сохранением.\n\n"
+    "Это учебный бот. Используйте вымышленные ситуации без личных или конфиденциальных "
+    "данных. Для обработки текст передаётся в Gemini. Бот не оказывает экстренную помощь."
+)
 
 
 def card_preview(draft: Draft) -> str:
@@ -29,6 +41,45 @@ def card_preview(draft: Draft) -> str:
             body = separator.join(values) or "Не заполнено"
         sections.append(f"{CARD_HEADINGS[field]}\n{body}")
     return "\n\n".join(sections)
+
+
+def onboarding_intro(accepted):
+    actions = [
+        ("Начать запись", "new" if accepted else "review_accept"),
+        ("Посмотреть примеры", "onboarding_examples"),
+    ]
+    if accepted:
+        actions.append(("В главное меню", "onboarding_back"))
+    return ONBOARDING_INTRO, actions
+
+
+def onboarding_examples(accepted):
+    example = Draft(
+        episode="example",
+        fields={
+            "С": ["На станции отменили поезд."],
+            "М": ["Придётся менять планы."],
+            "Э": ["досада"],
+            "Р": ["Проверил другие маршруты."],
+        },
+    )
+    text = (
+        "ВСЁ ОДНИМ СООБЩЕНИЕМ\n\n"
+        "Вы — Хочу сделать запись. Ситуация — На станции отменили поезд. "
+        "Моя мысль — Придётся менять планы. Мои эмоции — досада. "
+        "Моя реакция — Проверил другие маршруты.\n\n"
+        "Бот сразу показывает итог.\n\n"
+        f"{card_preview(example)}\n\n"
+        "ЗАПОЛНЕНИЕ В ДИАЛОГЕ\n\n"
+        "Вы — Хочу сделать запись. На станции отменили поезд.\n\n"
+        "Бот — Что вы подумали, когда узнали об отмене?\n\n"
+        "Вы — Опоздаю.\n\n"
+        "Бот — Записано в поле «Мысли» — Опоздаю. Что вы почувствовали в тот момент?"
+    )
+    return text, [
+        ("Начать запись", "new" if accepted else "review_accept"),
+        ("Назад", "onboarding_help" if accepted else "onboarding_back"),
+    ]
 
 
 def route_text(state, text, new_episode, *, story_review=False):
@@ -166,7 +217,10 @@ def reply_for(state, notice=None, mode=None, *, free_text_review=False, prompt_d
                 ("Повторить обработку", "continue"),
                 ("Отказаться от реплики", "discard"),
             ]
-        return text, [("Новая запись", "new"), ("Статус", "status")]
+        actions = [("Новая запись", "new"), ("Статус", "status")]
+        if prompt_dialogue and free_text_review:
+            actions.insert(1, ("Как это работает", "onboarding_help"))
+        return text, actions
     if mode == "cancel":
         preview = card_preview(draft) if prompt_dialogue else draft.snapshot()
         return (

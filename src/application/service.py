@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from secrets import token_urlsafe
 from uuid import uuid4
 
-from src.application.dialogue import reply_for, route_text
+from src.application.dialogue import onboarding_examples, onboarding_intro, reply_for, route_text
 from src.application.ports import Chat, Model, ProviderUnavailable, StorageUnavailable, Store
 from src.application.review import (
     NO,
@@ -136,17 +136,29 @@ class Diary:
             elif (
                 self.free_text_review
                 and state.safety == "clear"
-                and (not state.review_terms_accepted or event.text == "/start")
+                and (
+                    not state.review_terms_accepted
+                    or (event.text == "/start" and not self.prompt_dialogue)
+                )
             ):
                 if event.text == "/start":
                     state.generation += 1
                     state.review_terms_accepted = False
-                elif (
-                    event.callback
-                    and not conflict
-                    and self._action(state, event) == "review_accept"
-                ):
-                    state.review_terms_accepted = True
+                elif event.callback and not conflict:
+                    action = self._action(state, event)
+                    if action == "review_accept":
+                        state.review_terms_accepted = True
+                        if self.prompt_dialogue and state.draft is None:
+                            self._callback(state, "new")
+                    elif self.prompt_dialogue and action == "onboarding_examples":
+                        mode = action
+            elif (
+                self.free_text_review
+                and self.prompt_dialogue
+                and event.text == "/start"
+                and state.safety == "clear"
+            ):
+                pass
             elif event.text is not None and not state.halted:
                 if not event.supported:
                     rejection = "Отправьте обычное текстовое сообщение до 2000 символов."
@@ -384,6 +396,8 @@ class Diary:
 
     def _callback(self, state, action):
         draft = state.draft
+        if action in {"onboarding_help", "onboarding_examples"} and draft is None:
+            return None, action, None, None
         if action == "start_yes" and draft is None:
             return None, None, self._accept_start_proposal(state), None
         if action in {"new", "start_no"} and state.proposed_start:
@@ -999,6 +1013,12 @@ class Diary:
                 ]
                 if state.safety == "unknown" and not state.denied:
                     actions.append(("Повторить проверку", "retry_safety"))
+            elif mode == "onboarding_examples":
+                text, actions = onboarding_examples(state.review_terms_accepted)
+            elif mode == "onboarding_help" or (
+                self.free_text_review and self.prompt_dialogue and not state.review_terms_accepted
+            ):
+                text, actions = onboarding_intro(state.review_terms_accepted)
             elif self.free_text_review and not state.review_terms_accepted:
                 text = REVIEW_INTRO
                 actions = [("Начать учебное ревью", "review_accept")]

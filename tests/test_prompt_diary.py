@@ -44,6 +44,58 @@ def signed_init(user=1, *, age=0, signing_token=EDITOR_TOKEN):
     }
 
 
+async def test_onboarding_examples_are_available_before_starting_first_record(session):
+    enable_prompt(session)
+    session.diary.free_text_review = True
+    await session.say("/start")
+    intro = session.chat.latest()[2]
+    assert all(field in intro for field in ("Ситуация", "Мысли", "Эмоции", "Реакция", "Gemini"))
+    await session.press("Посмотреть примеры")
+    examples = session.chat.latest()[2]
+    assert "ВСЁ ОДНИМ СООБЩЕНИЕМ" in examples
+    assert "Карточка СМЭР" in examples
+    assert "ЗАПОЛНЕНИЕ В ДИАЛОГЕ" in examples
+    assert not session.state().review_terms_accepted
+    assert session.state().draft is None
+    await session.press("Назад")
+    assert session.chat.latest()[2] == intro
+    await session.press("Посмотреть примеры")
+    await session.press("Начать запись")
+    assert session.state().review_terms_accepted
+    assert session.state().draft is not None
+    assert "Какую ситуацию" in session.chat.latest()[2]
+    assert session.model.safety_seen == []
+    assert not session.cards()
+
+
+async def test_returning_user_can_resume_draft_and_open_help_from_menu(session):
+    enable_prompt(session)
+    session.diary.free_text_review = True
+    session.model.converse = AsyncMock(return_value=turn([("С", SITUATION)], NEXT, "Э"))
+    await session.say("/start")
+    await session.press("Начать запись")
+    await session.say(SITUATION)
+    episode = session.state().draft.episode
+    session.restart()
+    enable_prompt(session)
+    session.diary.free_text_review = True
+    before = list(session.model.safety_seen)
+    await session.say("/start")
+    assert session.chat.latest()[2] == NEXT
+    assert session.state().draft.episode == episode
+    await session.press("Отменить запись")
+    await session.press("Подтвердить отмену")
+    await session.press("Как это работает")
+    assert "Дневник СМЭР" in session.chat.latest()[2]
+    await session.press("Посмотреть примеры")
+    assert "ЗАПОЛНЕНИЕ В ДИАЛОГЕ" in session.chat.latest()[2]
+    await session.press("Назад")
+    await session.press("В главное меню")
+    assert "Новая запись" in session.chat.latest()[3]
+    assert session.model.safety_seen == before
+    session.model.converse.assert_awaited_once()
+
+
 async def test_prompt_selects_next_question_and_resumes_after_restart(session):
     enable_prompt(session)
     session.model.converse = AsyncMock(
