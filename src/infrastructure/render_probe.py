@@ -180,10 +180,12 @@ async def run_story_render_probe(store, model, key, probe_id):
         async with store.transaction(subject) as transaction:
             state = transaction.state
             thoughts = state.draft.fields.get("М", []) if state.draft else []
-            continued = (
-                len(thoughts) == 2
-                and thoughts[1].startswith("Наверное,")
-                and QUESTIONS["Э"] in chat.text
+            next_emotion = QUESTIONS["Э"] in chat.text
+            continued = len(thoughts) == 2 and thoughts[1].startswith("Наверное,") and next_emotion
+            LOG.info(
+                "Story smoke guided thoughts: %s entries, next emotion=%s",
+                len(thoughts),
+                next_emotion,
             )
         if "Показать карточку" in chat.buttons:
             await diary.handle(

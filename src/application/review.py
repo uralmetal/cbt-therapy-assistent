@@ -316,7 +316,10 @@ def apply_story(draft, source, result, field, *, edit):
             )
         ):
             question = question.model_copy(update={"quote": None})
-    if question and field is not None and question.field != field and not emotion_correction:
+    if question and (
+        (field is not None and question.field != field and not emotion_correction)
+        or (question.field in values and not question.quote)
+    ):
         question = None
     if question is None and rejected and rejected not in updated.fields:
         question = Clarification(field=rejected, reason="missing")

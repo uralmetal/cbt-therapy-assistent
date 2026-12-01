@@ -157,7 +157,8 @@ async def test_reply_to_situation_keeps_unmarked_emotions_outside_card(session):
     first = "Он считает меня некомпетентной"
     second = "Наверное, я плохо справляюсь со своей работой"
     session.model.extract_story.return_value = result(
-        [("М", "я плохо справляюсь со своей работой")]
+        [("М", "я плохо справляюсь со своей работой")],
+        Clarification(field="М", reason="mixed"),
     )
     await session.say(f"{first}. {second}.")
     assert session.state().draft.fields["М"] == [first, second]
