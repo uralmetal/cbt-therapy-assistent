@@ -45,6 +45,7 @@ class SaveIntent(BaseModel):
 
 class Subject(BaseModel):
     generation: int = 0
+    review_terms_accepted: bool = False
     halted: bool = False
     denied: bool = False
     draft: Draft | None = None

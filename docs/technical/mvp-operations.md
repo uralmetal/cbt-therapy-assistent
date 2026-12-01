@@ -44,6 +44,7 @@ uv run --locked ruff format --check src tests
 | `INBOX_HMAC_KEY` | Второй независимый результат `openssl rand -hex 32` |
 | `APPROVED_PROFILE_ID` | `closed-synthetic-uat-2026-11-30` |
 | `APPROVED_TEXT_SHA256` | Одна строка из команды ниже |
+| `CBT_SYNTHETIC_FREE_TEXT_REVIEW` | `1` включает свободные формулировки вымышленных ситуаций для допущенных аккаунтов после вступительного подтверждения. Значение `0` сохраняет профиль точных реплик |
 | `GEMINI_API_KEY` | Ключ отдельного проекта Gemini в AI Studio |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite`, если именно она доступна без оплаты в выбранном проекте |
 | `GEMINI_CALLS_PER_MINUTE`, `GEMINI_CALLS_PER_DAY` | Целые пределы в фактических RPM/RPD выбранного проекта и его TPM. Приложение ожидает `0 < RPM <= RPD <= 10000` |

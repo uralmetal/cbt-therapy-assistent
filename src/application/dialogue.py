@@ -87,7 +87,7 @@ def route_text(state, text, new_episode):
     return None, field
 
 
-def reply_for(state, notice=None, mode=None):
+def reply_for(state, notice=None, mode=None, *, free_text_review=False):
     if state.saving:
         text = (
             "Результат сохранения неизвестен."
@@ -97,13 +97,15 @@ def reply_for(state, notice=None, mode=None):
         return text, [("Проверить запись", "status")]
     draft = state.draft
     if not draft:
+        intro = (
+            "Учебный дневник СМЭР. Опишите вымышленную ситуацию своими словами."
+            if free_text_review
+            else "Учебный дневник СМЭР. Используйте согласованные вымышленные реплики."
+        )
         text = notice or {
             "saved": "Запись сохранена.",
             "cancelled": "Черновик отменён.",
-        }.get(
-            state.last_result,
-            "Учебный дневник СМЭР. Используйте согласованные вымышленные реплики.",
-        )
+        }.get(state.last_result, intro)
         if state.ordinary_input:
             return text, [
                 ("Повторить обработку", "continue"),

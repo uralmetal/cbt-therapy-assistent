@@ -101,7 +101,18 @@ def app_factory():
             raise ValueError("invalid approved UAT run configuration")
         destination = hmac.digest(key, f"uat-run:{uat_source}:{uat_run_id}".encode(), "sha256")
         uat_run = (uat_source, destination.hex())
-    diary = Diary(store, gemini, telegram, admit, key, uat_run=uat_run)
+    free_text_review = os.environ.get("CBT_SYNTHETIC_FREE_TEXT_REVIEW", "0").strip()
+    if free_text_review not in {"0", "1"}:
+        raise ValueError("invalid synthetic review mode")
+    diary = Diary(
+        store,
+        gemini,
+        telegram,
+        admit,
+        key,
+        uat_run=uat_run,
+        free_text_review=free_text_review == "1",
+    )
     probe_id = os.environ.get("CBT_RENDER_PROBE_ID", "").strip()
 
     @asynccontextmanager
@@ -114,6 +125,8 @@ def app_factory():
                 len(hashes),
                 sha256(hash_config.encode()).hexdigest(),
             )
+            if diary.free_text_review:
+                log.info("Synthetic free-text review enabled for approved Telegram accounts")
             if uat_run:
                 if rehearsal_id:
                     destination = await store.approved_uat_rehearsal(*uat_run, rehearsal_id)

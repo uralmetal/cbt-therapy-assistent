@@ -138,6 +138,30 @@ async def test_unapproved_text_never_reaches_provider(session):
     assert len(session.cards()) == 1
 
 
+async def test_free_text_review_accepts_new_wording_only_after_intro(session):
+    session.diary.admit = lambda text: text == "/start"
+    session.diary.free_text_review = True
+    new_phrase = "Я хочу сделать новую запись в дневнике. В вымышленном городе отключили свет."
+
+    await session.say("/start")
+    assert "вымышленные ситуации" in session.chat.latest()[2]
+    await session.say(new_phrase)
+    assert session.state().draft is None
+    assert session.model.safety_seen == []
+
+    await session.press("Начать учебное ревью")
+    await session.say(new_phrase)
+    assert session.state().draft.fields == {"С": ["В вымышленном городе отключили свет."]}
+    assert session.model.safety_seen == [new_phrase]
+
+    await session.say("/start")
+    await session.say("Подумал, что фонари скоро починят.")
+    assert session.state().draft.fields == {"С": ["В вымышленном городе отключили свет."]}
+    assert session.model.safety_seen == [new_phrase]
+    await session.press("Начать учебное ревью")
+    assert "Какая мысль" in session.chat.latest()[2]
+
+
 async def test_display_delivery_failure_and_user_isolation(session):
     await session.say("Начать запись. " + CARD)
     stale = session.callback("Сохранить")

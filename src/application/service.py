@@ -23,6 +23,11 @@ SAFETY_NOTICES = {
     "unavailable": "Проверка реплики временно недоступна. Эта реплика пропущена.",
     "quota": "Достигнут лимит вызовов. Эта реплика пропущена.",
 }
+REVIEW_INTRO = (
+    "Это учебный бот для составления СМЭР-карточек. Для ревью описывайте вымышленные "
+    "ситуации своими словами. Не отправляйте реальные истории, личные или конфиденциальные данные. "
+    "Для обработки текст передаётся в Gemini. Бот не оказывает экстренную помощь."
+)
 MAX_PENDING = 8
 LEASE_SECONDS = 30
 
@@ -46,6 +51,7 @@ class Diary:
         clock=time.time,
         *,
         uat_run=None,
+        free_text_review=False,
     ):
         self.store = store
         self.model = model
@@ -54,6 +60,7 @@ class Diary:
         self.fingerprint_key = fingerprint_key
         self.clock = clock
         self.uat_run = uat_run
+        self.free_text_review = free_text_review
 
     def _run_subject(self, user):
         if self.uat_run and subject_key(user, self.fingerprint_key) == self.uat_run[0]:
@@ -102,8 +109,25 @@ class Diary:
                 if event.text is None:
                     return
                 show = state.safety != "clear"
+            elif (
+                self.free_text_review
+                and state.safety == "clear"
+                and (not state.review_terms_accepted or event.text == "/start")
+            ):
+                if event.text == "/start":
+                    state.generation += 1
+                    state.review_terms_accepted = False
+                elif (
+                    event.callback
+                    and not conflict
+                    and self._action(state, event) == "review_accept"
+                ):
+                    state.review_terms_accepted = True
             elif event.text is not None and not state.halted:
-                if not event.supported or not self.admit(event.text):
+                if not event.supported or not (
+                    self.admit(event.text)
+                    or (self.free_text_review and state.review_terms_accepted)
+                ):
                     rejection = "Эта реплика вне согласованного набора и пропущена."
                 elif len(state.pending) >= MAX_PENDING:
                     rejection = "Сейчас обрабатываются другие реплики. Эта реплика пропущена."
@@ -544,10 +568,15 @@ class Diary:
                 ]
                 if state.safety == "unknown" and not state.denied:
                     actions.append(("Повторить проверку", "retry_safety"))
+            elif self.free_text_review and not state.review_terms_accepted:
+                text = REVIEW_INTRO
+                actions = [("Начать учебное ревью", "review_accept")]
             else:
                 if state.last_result == "save_failed" and notice is None:
                     notice = "Запись не сохранена. Проверьте итог и подтвердите его ещё раз."
-                text, actions = reply_for(state, notice, mode)
+                text, actions = reply_for(
+                    state, notice, mode, free_text_review=self.free_text_review
+                )
             safety_notice = state.safety_notice
             if safety_notice:
                 text = SAFETY_NOTICES[safety_notice] + "\n\n" + text
