@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 from urllib.parse import urlencode
 
 import httpx
+import pytest
 
 from src.application.ports import ProviderUnavailable
 from src.domain.review import Clarification, DialogueExtraction, QuotedValue
@@ -101,6 +102,58 @@ async def test_partial_review_preserves_pending_quote_confirmation(session):
     await session.press("Подтвердить")
     assert session.state().draft.fields["М"] == [THOUGHT]
     session.model.converse.assert_awaited_once()
+
+
+@pytest.mark.parametrize("prefix", ["", "я же написал, что "])
+async def test_prompt_accepts_verbatim_self_judgment_as_thought(session, prefix):
+    enable_prompt(session)
+    thought = "я злостный нарушитель"
+    session.model.converse = AsyncMock(
+        side_effect=[
+            turn([("С", SITUATION)], "Что вы подумали?", "М"),
+            turn([("М", thought)], NEXT, "Э"),
+        ]
+    )
+    await session.say(f"Начать запись. {SITUATION}")
+    await session.say(prefix + thought)
+    assert session.state().draft.fields["М"] == [thought]
+    assert session.chat.latest()[2] == f"Записано в поле «Мысли» — {thought}\n\n{NEXT}"
+
+
+async def test_unextracted_thought_is_confirmed_before_changing_field(session):
+    enable_prompt(session)
+    thought = "я злостный нарушитель"
+    session.model.converse = AsyncMock(
+        side_effect=[
+            turn([("С", SITUATION)], "Что вы подумали?", "М"),
+            turn(question=NEXT, field="Э"),
+        ]
+    )
+    await session.say(f"Начать запись. {SITUATION}")
+    await session.say(f"я же написал, что {thought}")
+    assert "М" not in session.state().draft.fields
+    assert session.chat.latest()[2] == f"«{thought}» — эта мысль возникла у вас в тот момент?"
+    await session.say("Да")
+    assert session.state().draft.fields["М"] == [thought]
+    assert session.state().draft.dialogue_field == "Э"
+    assert session.model.converse.await_count == 2
+
+
+@pytest.mark.parametrize("reply", ["Я зол", "Друг сказал, что я нарушитель", "Не помню"])
+async def test_unclear_thought_gets_feedback_without_proposing_a_quote(session, reply):
+    enable_prompt(session)
+    session.model.converse = AsyncMock(
+        side_effect=[
+            turn([("С", SITUATION)], "Что вы подумали?", "М"),
+            turn(question=NEXT, field="Э"),
+        ]
+    )
+    await session.say(f"Начать запись. {SITUATION}")
+    await session.say(reply)
+    assert session.state().draft.dialogue_field == "М"
+    assert "М" not in session.state().draft.fields
+    assert "Подтвердить" not in session.chat.latest()[3]
+    assert "Какими словами" in session.chat.latest()[2]
 
 
 async def test_failed_dialogue_turn_retries_original_input_after_restart(session):

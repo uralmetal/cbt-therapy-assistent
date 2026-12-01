@@ -75,6 +75,10 @@ _THOUGHT_QUALIFIER = re.compile(
     r"(?:^|[.!?]\s*)(?:наверное|вероятно|возможно|видимо|может быть)\s*,\s*$",
     re.IGNORECASE,
 )
+_THOUGHT_REITERATION = re.compile(
+    r"^я\s+(?:же\s+(?:уже\s+)?|уже\s+)(?:писал[аи]?|написал[аи]?|сказал[аи]?)\s*,\s*что\s+",
+    re.IGNORECASE,
+)
 _LABEL = {"С": "Ситуация", "М": "Мысли", "Э": "Эмоции", "Р": "Реакции"}
 _REASONS = {
     "interpretation": "Здесь есть оценка ситуации. Что конкретно вы увидели или услышали?",
@@ -150,7 +154,24 @@ def _quote_spans(source, value):
         yield Span(field=value.field, start=start, end=end, quote=value.quote)
 
 
+def thought_confirmation(text):
+    quote = _THOUGHT_REITERATION.sub("", text).strip()
+    if (
+        not 0 < len(quote) <= 160
+        or not re.fullmatch(r"[^.!?;\n]+[.!]?", quote)
+        or _SECTION.search(quote)
+        or _GENERIC_FEELING.fullmatch(quote.rstrip(".!"))
+        or _is_emotional_sentence(quote)
+        or emotion_values(quote, named_only=True)
+    ):
+        return None
+    candidate = Clarification(field="М", reason="mixed", quote=quote)
+    return candidate if next(_quote_spans(text, candidate), None) else None
+
+
 def _reported_thought(source, start, end):
+    if (reiteration := _THOUGHT_REITERATION.match(source)) and start == reiteration.end():
+        return False
     for quotation in _QUOTATION.finditer(source):
         if start < quotation.end() and end > quotation.start():
             before = source[max(0, quotation.start() - 70) : quotation.start()]

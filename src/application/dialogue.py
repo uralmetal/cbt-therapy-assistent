@@ -253,7 +253,10 @@ def prompt_reply(state, notice):
 
     actions.insert(0, ("К итогу", "finish_dialogue"))
     if state.clarification and state.clarification.quote:
-        text = clarification_text(state.clarification)
+        if state.clarification.field == "М":
+            text = f"«{state.clarification.quote}» — эта мысль возникла у вас в тот момент?"
+        else:
+            text = clarification_text(state.clarification)
         actions[:0] = [("Подтвердить", "quote_yes"), ("Пропустить фрагмент", "quote_no")]
     elif draft.dialogue_question:
         text = draft.dialogue_question

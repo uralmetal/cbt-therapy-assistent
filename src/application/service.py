@@ -6,7 +6,14 @@ from uuid import uuid4
 
 from src.application.dialogue import reply_for, route_text
 from src.application.ports import Chat, Model, ProviderUnavailable, StorageUnavailable, Store
-from src.application.review import NO, YES, apply_confirmed_quote, apply_story, emotion_values
+from src.application.review import (
+    NO,
+    YES,
+    apply_confirmed_quote,
+    apply_story,
+    emotion_values,
+    thought_confirmation,
+)
 from src.domain.dialogue import (
     FIELDS,
     QUESTIONS,
@@ -766,11 +773,20 @@ class Diary:
             state.draft = updated
             state.clarification = clarification if clarification and clarification.quote else None
             missing = set(FIELDS) - updated.fields.keys() - updated.skipped
+            thought_missing = field == "М" and "М" in missing
+            if thought_missing and not state.clarification:
+                state.clarification = thought_confirmation(text)
             if state.clarification:
                 updated.dialogue_field = state.clarification.field
                 updated.dialogue_question = None
             elif not missing:
                 self._open_review(state)
+            elif thought_missing:
+                updated.dialogue_field = "М"
+                updated.dialogue_question = (
+                    "Я пока не выделил из ответа мысль для карточки. "
+                    "Какими словами вы про себя описали происходящее в тот момент?"
+                )
             else:
                 selected = result.question_field
                 proposed = (result.question or "").strip()
