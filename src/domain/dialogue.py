@@ -32,6 +32,7 @@ _UNCERTAIN = {"не знаю", "не помню", "не уверен", "не у�
 
 
 _LABEL = re.compile(r"(?<!\w)([СМЭР])\s*:\s*", re.IGNORECASE)
+_START_BOUNDARY = r"\s*(?:$|[.!?:,;—–]|[СМЭР]\s*:)"
 _NOMINAL_START = r"(?:новая\s+запись|новый\s+эпизод)(?:\s+в свободном формате)?"
 _VERBAL_START = (
     r"(?:(?:я\s+)?хочу\s+)?(?:"
@@ -40,7 +41,7 @@ _VERBAL_START = (
     r")(?:\s+в свободном формате)?"
 )
 START = re.compile(
-    rf"^(?:{_VERBAL_START}(?=$|[\s.!:,])|{_NOMINAL_START}(?=\s*(?:$|[.!:,;—–])))",
+    rf"^(?:{_VERBAL_START}|{_NOMINAL_START})(?={_START_BOUNDARY})",
     re.IGNORECASE,
 )
 _ROUTED_START = re.compile(
@@ -62,11 +63,7 @@ def verified_start_prefix(source: str, prefix: str) -> bool:
     request = prefix.strip(delimiters)
     if not (START.fullmatch(request) or _ROUTED_START.fullmatch(request)):
         return False
-    if re.fullmatch(_NOMINAL_START, request, re.IGNORECASE):
-        return bool(re.match(r"\s*(?:$|[.!:,;—–])", source[len(prefix.rstrip(delimiters)) :]))
-    return (
-        len(prefix) == len(source) or prefix[-1] in delimiters or source[len(prefix)] in delimiters
-    )
+    return bool(re.match(_START_BOUNDARY, source[len(prefix.rstrip(delimiters)) :], re.IGNORECASE))
 
 
 class DialogueTurn(BaseModel):

@@ -31,6 +31,13 @@ _OWN_QUOTE_SUFFIX = {
     "Э": r"моя эмоция|мои эмоции|почувствовал[аи]? я",
     "Р": r"моя реакция|мои реакции|отреагировал[аи]? я",
 }
+_OTHER_ACTOR = re.compile(
+    r"^\s*(?:(?:а|но|и)\s+)?(?:(?:мой|моя|наш|наша|этот|эта)\s+)?"
+    r"(?:он|она|они|вы|ты|друг|подруга|коллег[аи]|сосед[аи]?|начальник|начальница|"
+    r"собеседник|водитель|прохожий|мама|папа)\b",
+    re.IGNORECASE,
+)
+_DROPPED_NEGATION = re.compile(r"\b(?:не\s+(?!только\b)|ни\s+)(?:[\w-]+\s+){0,2}$", re.IGNORECASE)
 _SECTION = re.compile(
     r"(?<!\w)(?:(?P<s>с(?=\s*:)|(?:у меня произошла следующая )?ситуация|"
     r"случилась такая ситуация)|"
@@ -194,6 +201,18 @@ def _matching_heading(prefix, field):
 
 
 def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
+    clause = re.split(r"[.!?;\n]", source[:start])[-1]
+    before_conjunction = re.split(r",|\s+(?:и|но|а|затем|потом)\s+", clause, flags=re.IGNORECASE)[
+        -1
+    ]
+    subordinate = re.match(r"\s*(?:что|будто)\b", before_conjunction, re.IGNORECASE)
+    attributed = clause if subordinate else before_conjunction
+    attributed = _SECTION.split(attributed)[-1]
+    if _DROPPED_NEGATION.search(before_conjunction) or (
+        _OTHER_ACTOR.match(attributed + source[start:end])
+        and (field in {"Э", "Р"} or re.search(r"\b(?:что|будто)\b", attributed, re.IGNORECASE))
+    ):
+        return True
     reiteration = _THOUGHT_REITERATION.match(source) if field == "М" else None
     own_prefix_pattern = r"^\s*(?:" + _OWN_QUOTE_PREFIX[field] + r")\b"
     for quotation in _QUOTATION.finditer(source):

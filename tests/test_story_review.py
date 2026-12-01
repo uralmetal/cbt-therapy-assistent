@@ -235,7 +235,15 @@ async def test_emotion_list_keeps_short_user_qualifier(session):
 
 
 @pytest.mark.parametrize(
-    "prefix", ["", "На станции отменили поезд.", "Хочу записать не ситуацию", "Новый эпизод"]
+    "prefix",
+    [
+        "",
+        "На станции отменили поезд.",
+        "Хочу записать не ситуацию",
+        "Новый эпизод",
+        "Хочу записать эту ситуацию",
+        "Я хочу сделать запись",
+    ],
 )
 @pytest.mark.parametrize("confirmation", ["Оформить", "Отмена"])
 async def test_unverified_router_start_requires_confirmation(session, prefix, confirmation):
@@ -243,6 +251,8 @@ async def test_unverified_router_start_requires_confirmation(session, prefix, co
     lead = {
         "Хочу записать не ситуацию": "Хочу записать не ситуацию, а номер телефона. ",
         "Новый эпизод": "Новый эпизод сериала вышел в пятницу. ",
+        "Хочу записать эту ситуацию": "Хочу записать эту ситуацию на диктофон. ",
+        "Я хочу сделать запись": "Я хочу сделать запись на приём ко врачу. ",
     }.get(prefix, "На станции отменили поезд. ")
     source = lead + STORY
     session.model.route_start.return_value = StartIntent(kind="start", prefix=prefix)
