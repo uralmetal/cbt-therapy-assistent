@@ -222,3 +222,10 @@ async def test_manual_emotion_recovery_cannot_copy_whole_sentence(session):
     await session.press("Внести принятую реплику в это поле")
     assert session.state().draft.fields["Э"] == [EMOTION]
     assert "названия эмоций" in session.chat.latest()[2]
+
+
+async def test_emotion_list_keeps_short_user_qualifier(session):
+    enable_review(session)
+    await session.say(f"Начать запись. С: {SITUATION} Э: чувство злости на себя, вины.")
+    assert session.state().draft.fields["Э"] == ["злости на себя", "вины"]
+    session.model.extract_story.assert_not_awaited()
