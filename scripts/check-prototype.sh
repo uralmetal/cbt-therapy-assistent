@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-base="${1:-f20039b29708acce3581eece6b8d48262582ab3b}"
+# Upstream prototype fixture additions approved for the MVP branch.
+base="${1:-d2c39112f78cdf1f02bc381c2157567843e5241e}"
 cd "$(git rev-parse --show-toplevel)"
 git diff --exit-code "$base" HEAD -- prototypes/api/
 status="$(git status --porcelain --untracked-files=all --ignored -- prototypes/api/)"
