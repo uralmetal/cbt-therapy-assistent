@@ -414,3 +414,59 @@ async def test_story_proposal_survives_postgres_restart(session, postgres):
             assert not tx.state.pending
     finally:
         await second.close()
+
+
+async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, postgres):
+    from unittest.mock import AsyncMock
+
+    from src.domain.review import DialogueExtraction, QuotedValue
+
+    situation = "На станции отменили поезд."
+    question = "Какие чувства вы заметили на станции?"
+    session.model.converse = AsyncMock(
+        return_value=DialogueExtraction(
+            other_episode=False,
+            values=[QuotedValue(field="С", quote=situation)],
+            clarification=None,
+            question=question,
+            question_field="Э",
+        )
+    )
+    first = PostgresStore(postgres, 60, 1000)
+    await first.open()
+    session.store = first
+    session.restart()
+    session.diary.story_review = session.diary.prompt_dialogue = True
+    try:
+        await session.say(f"Начать запись. {situation}")
+        assert question in session.chat.latest()[2]
+    finally:
+        await first.close()
+
+    second = PostgresStore(postgres, 60, 1000)
+    await second.open()
+    session.store = second
+    session.restart()
+    session.diary.story_review = session.diary.prompt_dialogue = True
+    try:
+        await session.say("/start")
+        assert question in session.chat.latest()[2]
+        async with second.transaction(session.subject(1)) as tx:
+            assert tx.state.draft.dialogue[0].user == situation
+            assert tx.state.draft.dialogue_field == "Э"
+        await session.press("К итогу")
+        token = session.chat.latest()[3]["Изменить"].removeprefix("webapp:")
+        assert (
+            await session.diary.apply_editor(
+                1, token, {"С": situation, "М": "", "Э": "Досада", "Р": ""}
+            )
+            is True
+        )
+        await session.press("Сохранить")
+        async with second.transaction(session.subject(1)) as tx:
+            cursor = await tx.connection.execute("SELECT fields FROM cbt.card")
+            assert await cursor.fetchall() == [({"С": [situation], "Э": ["Досада"]},)]
+            assert tx.state.draft is None
+        session.model.converse.assert_awaited_once()
+    finally:
+        await second.close()

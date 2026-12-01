@@ -1,8 +1,8 @@
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol
 
-from src.domain.dialogue import Extraction, SmerField
-from src.domain.review import StartIntent, StoryExtraction
+from src.domain.dialogue import Draft, Extraction, SmerField
+from src.domain.review import DialogueExtraction, StartIntent, StoryExtraction
 from src.domain.state import Subject
 
 
@@ -45,6 +45,8 @@ class Model(Protocol):
     async def extract_story(
         self, text: str, field: SmerField | None, situation: str | None, *, edit: bool
     ) -> StoryExtraction: ...
+
+    async def converse(self, text: str, draft: Draft) -> DialogueExtraction: ...
 
 
 class Chat(Protocol):

@@ -42,6 +42,11 @@ START = re.compile(
 )
 
 
+class DialogueTurn(BaseModel):
+    user: str
+    question: str | None
+
+
 class Draft(BaseModel):
     episode: str
     version: int = 0
@@ -51,6 +56,9 @@ class Draft(BaseModel):
     observations: dict[SmerField, str] = Field(default_factory=dict)
     review: bool = False
     edit_field: SmerField | None = None
+    dialogue: list[DialogueTurn] = Field(default_factory=list)
+    dialogue_question: str | None = None
+    dialogue_field: SmerField | None = None
 
     @property
     def next_field(self) -> SmerField | None:
@@ -66,8 +74,11 @@ class Draft(BaseModel):
             for value in self.fields.get("С", [])
         )
 
-    def put(self, field: SmerField, values: list[str]) -> bool:
-        if any(not value.strip() or clearly_ambiguous(value, field) for value in values):
+    def put(self, field: SmerField, values: list[str], *, manual: bool = False) -> bool:
+        if any(
+            not value.strip() or (not manual and clearly_ambiguous(value, field))
+            for value in values
+        ):
             return False
         values = list(dict.fromkeys(values))
         if sum(len(value.encode("utf-16-le")) // 2 for value in values) + len(values) > MAX_FIELD:

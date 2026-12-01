@@ -6,13 +6,14 @@ from fastapi import FastAPI, Request, Response
 
 from src.application.ports import ProviderUnavailable, StorageUnavailable
 from src.domain.events import parse_update
+from src.interfaces.editor import install_editor
 
 LOG = logging.getLogger("cbt")
 HEADER = "X-Telegram-Bot-Api-Secret-Token"
 MAX_UPDATE = 32_768
 
 
-def create_app(diary, *, secret, allowed, ready, callback_ack, lifespan=None):
+def create_app(diary, *, secret, allowed, ready, callback_ack, lifespan=None, editor_token=None):
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.get("/healthz")
@@ -54,4 +55,6 @@ def create_app(diary, *, secret, allowed, ready, callback_ack, lifespan=None):
                 LOG.warning("callback acknowledgement unavailable")
         return Response(status_code=200)
 
+    if editor_token:
+        install_editor(app, diary, bot_token=editor_token, allowed=allowed)
     return app

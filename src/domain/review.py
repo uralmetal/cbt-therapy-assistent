@@ -29,3 +29,8 @@ class StoryExtraction(BaseModel, extra="forbid", strict=True):
     values: list[QuotedValue] = Field(max_length=12)
     observations: list[QuotedValue] = Field(default_factory=list, max_length=4)
     clarification: Clarification | None
+
+
+class DialogueExtraction(StoryExtraction):
+    question: Annotated[str, StringConstraints(max_length=420)] | None
+    question_field: SmerField | None

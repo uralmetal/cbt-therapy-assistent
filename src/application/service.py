@@ -1,3 +1,4 @@
+import re
 import time
 from dataclasses import dataclass, replace
 from secrets import token_urlsafe
@@ -6,7 +7,15 @@ from uuid import uuid4
 from src.application.dialogue import reply_for, route_text
 from src.application.ports import Chat, Model, ProviderUnavailable, StorageUnavailable, Store
 from src.application.review import NO, YES, apply_confirmed_quote, apply_story, emotion_values
-from src.domain.dialogue import FIELDS, QUESTIONS, START, Draft, checked_spans, clearly_ambiguous
+from src.domain.dialogue import (
+    FIELDS,
+    QUESTIONS,
+    START,
+    DialogueTurn,
+    Draft,
+    checked_spans,
+    clearly_ambiguous,
+)
 from src.domain.events import Event, subject_key
 from src.domain.state import Claim, IncomingText, Presentation, SaveIntent
 
@@ -54,6 +63,7 @@ class Diary:
         uat_run=None,
         free_text_review=False,
         story_review=False,
+        prompt_dialogue=False,
     ):
         self.store = store
         self.model = model
@@ -64,6 +74,7 @@ class Diary:
         self.uat_run = uat_run
         self.free_text_review = free_text_review
         self.story_review = story_review
+        self.prompt_dialogue = prompt_dialogue
 
     def _run_subject(self, user):
         if self.uat_run and subject_key(user, self.fingerprint_key) == self.uat_run[0]:
@@ -78,7 +89,10 @@ class Diary:
         destination = self._run_subject(user)
         if destination:
             prefix = f"u{destination[:12]}:"
-            buttons = [(label, prefix + data) for label, data in buttons]
+            buttons = [
+                (label, data if data.startswith("webapp:") else prefix + data)
+                for label, data in buttons
+            ]
         return await self.chat.send(user, text, buttons)
 
     async def handle(self, event: Event) -> None:
@@ -215,7 +229,8 @@ class Diary:
         if run_input and self.story_review:
             run_input, notice = await self._route_start(user, run_input, notice, explicit_retry)
         if run_input:
-            notice, mode = await self._apply_text(user, run_input, notice, mode, explicit_retry)
+            handler = self._apply_conversation if self.prompt_dialogue else self._apply_text
+            notice, mode = await handler(user, run_input, notice, mode, explicit_retry)
         if save:
             try:
                 await self._commit_save(user, save)
@@ -234,6 +249,54 @@ class Diary:
                 return
         if show:
             await self._show(user, notice, mode)
+
+    def _editor_draft(self, state, token):
+        draft, shown = state.draft, state.presentation
+        if (
+            self.prompt_dialogue
+            and draft
+            and draft.review
+            and shown
+            and shown.token == token
+            and shown.message_id is not None
+            and "editor" in shown.actions
+            and (shown.episode, shown.version, shown.generation)
+            == (draft.episode, draft.version, state.generation)
+            and state.safety == "clear"
+            and not state.saving
+            and not state.ordinary_input
+        ):
+            return draft
+        return None
+
+    async def editor_snapshot(self, user, token):
+        async with self._transaction(user) as tx:
+            draft = self._editor_draft(tx.state, token)
+            if draft is None:
+                return None
+            return {field: "\n".join(draft.fields.get(field, [])) for field in FIELDS}
+
+    async def apply_editor(self, user, token, fields):
+        if set(fields) != set(FIELDS):
+            raise ValueError("editor requires all fields")
+        async with self._transaction(user) as tx:
+            state = tx.state
+            draft = self._editor_draft(state, token)
+            if draft is None:
+                return False
+            updated = draft.model_copy(deep=True)
+            for field in FIELDS:
+                values = [value.strip() for value in fields[field].splitlines() if value.strip()]
+                if not updated.put(field, values, manual=True):
+                    raise ValueError("editor field is too long")
+            state.draft = updated
+            state.clarification = None
+            state.presentation = None
+        try:
+            await self._show(user, None, None)
+        except (ProviderUnavailable, StorageUnavailable):
+            return "applied"
+        return True
 
     async def report_storage_unavailable(self, event):
         await self._send(
@@ -315,18 +378,14 @@ class Diary:
             return None, None, self._accept_start_proposal(state), None
         if action in {"new", "start_no"} and state.proposed_start:
             self._discard_start_proposal(state)
-        if action == "quote_yes" and draft:
-            apply_confirmed_quote(draft, state.clarification)
-            state.clarification = None
-        if action == "quote_no" and draft and state.clarification:
-            draft.skip(state.clarification.field)
-            state.clarification = None
+        if action in {"quote_yes", "quote_no"} and draft and state.clarification:
+            self._resolve_quote(state, action == "quote_yes")
         if action == "new" and draft is None:
             state.draft = Draft(episode=str(uuid4()))
         if action == "discard":
             state.pending.pop(state.ordinary_input, None)
             state.ordinary_claim = state.ordinary_input = None
-            if draft:
+            if draft and not self.prompt_dialogue:
                 draft.review = True
         if action == "continue":
             return None, None, state.ordinary_input, None
@@ -334,9 +393,12 @@ class Diary:
             return None, None, None, None
         if not action:
             return "Действие устарело. Используйте кнопки нового сообщения.", None, None, None
-        if action == "view":
-            draft.review = True
-            draft.edit_field = None
+        if (action == "view" or (action == "finish_dialogue" and self.prompt_dialogue)) and (
+            not self.prompt_dialogue or not state.ordinary_input
+        ):
+            self._open_review(state)
+        if self.prompt_dialogue and action and action.startswith(("edit_", "accept_", "keep_")):
+            return None, None, None, None
         if action == "skip" and draft.next_field:
             draft.skip(state.clarification.field if state.clarification else draft.next_field)
             state.clarification = None
@@ -491,11 +553,7 @@ class Diary:
             command = item.text.casefold().strip(".!? ")
             if state.draft:
                 if command in YES | NO and item.confirmation == "quote" and state.clarification:
-                    if command in YES:
-                        apply_confirmed_quote(state.draft, state.clarification)
-                    else:
-                        state.draft.skip(state.clarification.field)
-                    state.clarification = None
+                    self._resolve_quote(state, command in YES)
                     self._finish_text(state, input_id)
                     return None, None
                 if command in YES | NO and (state.clarification or not state.draft.review):
@@ -564,6 +622,156 @@ class Diary:
 
     def _retry_notice(self):
         return "Не удалось обработать реплику. Повторите обработку или откажитесь от неё."
+
+    def _open_review(self, state):
+        state.draft.review = True
+        state.draft.edit_field = None
+        if self.prompt_dialogue:
+            state.clarification = None
+            state.draft.conflicts.clear()
+
+    def _resolve_quote(self, state, accepted):
+        draft = state.draft
+        if accepted:
+            apply_confirmed_quote(draft, state.clarification)
+        else:
+            draft.skip(state.clarification.field)
+        state.clarification = None
+        if self.prompt_dialogue:
+            draft.dialogue_question = None
+            draft.dialogue_field = draft.next_field
+            if draft.next_field is None:
+                self._open_review(state)
+
+    async def _apply_conversation(self, user, input_id, notice, mode, explicit_retry):
+        async with self._transaction(user) as tx:
+            state = tx.state
+            self._expire(state)
+            item = self._ready_input(state, input_id)
+            if item is None:
+                return notice, mode
+            if item.epoch != state.generation and not explicit_retry:
+                return "Повторите обработку принятой реплики или откажитесь от неё.", mode
+            text = item.text[item.content_start :].lstrip(" .,:;!?—–-")
+            command = text.casefold().strip(".!? ")
+            if command in {"/start", "/help", "/status"}:
+                self._finish_text(state, input_id)
+                return None, None
+
+            draft = state.draft
+            start = START.match(text)
+            if draft is None:
+                if not start:
+                    self._finish_text(state, input_id)
+                    return "Начните запись кнопкой «Новая запись».", None
+                self._open_story(state, item)
+                draft = state.draft
+                text = text[start.end() :].lstrip(" .,:;!?—–-")
+                item.content_start = len(item.text) - len(text)
+            elif start:
+                self._finish_text(state, input_id)
+                return "Сначала сохраните или отмените текущую запись.", None
+
+            if not text:
+                self._finish_text(state, input_id)
+                return None, None
+            if command in {"отмена", "отменить запись", "отмени запись"}:
+                self._finish_text(state, input_id)
+                return None, "cancel"
+            if command in {"к итогу", "итог", "закончить запись", "готово", "сохранить", "сохрани"}:
+                self._open_review(state)
+                self._finish_text(state, input_id)
+                return None, None
+            if draft.review:
+                self._finish_text(state, input_id)
+                return "Используйте кнопки под актуальной карточкой.", None
+
+            field = draft.dialogue_field
+            generation, episode, version = state.generation, draft.episode, draft.version
+            if not await tx.reserve_call("ordinary"):
+                return self._budget_notice(), None
+            claim = Claim(token=token_urlsafe(16), deadline=self.clock() + LEASE_SECONDS)
+            state.ordinary_claim = claim
+        try:
+            result = await self.model.converse(text, draft)
+        except (ProviderUnavailable, ValueError):
+            result = None
+
+        async with self._transaction(user) as tx:
+            state = tx.state
+            self._expire(state)
+            current = state.draft
+            if (
+                state.ordinary_claim != claim
+                or state.generation != generation
+                or state.safety != "clear"
+                or state.saving
+                or current is None
+                or current.episode != episode
+                or current.version != version
+                or current.review
+            ):
+                return None, None
+            state.ordinary_claim = None
+            if result is None:
+                return self._retry_notice(), None
+            self._finish_text(state, input_id)
+            if result.other_episode:
+                if current.fields:
+                    return "Для другой ситуации сначала завершите текущую запись.", None
+                current.dialogue_question = "Какое из этих событий хотите разобрать?"
+                current.dialogue_field = "С"
+                return None, None
+
+            updated, clarification, notice = apply_story(current, text, result, field, edit=False)
+            if updated.conflicts:
+                updated.conflicts.clear()
+                notice = "\n\n".join(
+                    filter(
+                        None,
+                        [
+                            notice,
+                            "В карточке уже есть значение для этого поля. Его можно поменять через «Изменить» в итоге.",
+                        ],
+                    )
+                )
+            state.draft = updated
+            state.clarification = clarification if clarification and clarification.quote else None
+            missing = set(FIELDS) - updated.fields.keys() - updated.skipped
+            if state.clarification:
+                updated.dialogue_field = state.clarification.field
+                updated.dialogue_question = None
+            elif not missing:
+                self._open_review(state)
+            else:
+                selected = result.question_field
+                proposed = (result.question or "").strip()
+                if (
+                    selected not in missing
+                    or proposed.count("?") != 1
+                    or not proposed.endswith("?")
+                    or re.search(
+                        r"\b(?:сохран[её]н\w*|отмен[её]н\w*|записана в дневник)\b",
+                        proposed,
+                        re.IGNORECASE,
+                    )
+                ):
+                    selected = (
+                        clarification.field
+                        if clarification and clarification.field in missing
+                        else updated.next_field
+                    )
+                    proposed = QUESTIONS[selected]
+                    if observation := updated.observations.get(selected):
+                        proposed = f"Вы упомянули «{observation}». {proposed}"
+                updated.dialogue_field = selected
+                updated.dialogue_question = proposed
+
+            updated.dialogue = [
+                *current.dialogue[-11:],
+                DialogueTurn(user=text, question=updated.dialogue_question),
+            ]
+            return notice, None
 
     async def _apply_text(self, user, input_id, notice, mode, explicit_retry):
         async with self._transaction(user) as tx:
@@ -753,7 +961,11 @@ class Diary:
                 if state.last_result == "save_failed" and notice is None:
                     notice = "Запись не сохранена. Проверьте итог и подтвердите его ещё раз."
                 text, actions = reply_for(
-                    state, notice, mode, free_text_review=self.free_text_review
+                    state,
+                    notice,
+                    mode,
+                    free_text_review=self.free_text_review,
+                    prompt_dialogue=self.prompt_dialogue,
                 )
             safety_notice = state.safety_notice
             if safety_notice:
@@ -779,10 +991,14 @@ class Diary:
         buttons = [
             (
                 label,
-                action
-                if action in {"status", "help", "exit", "view_current"}
-                or action.startswith("check:")
-                else f"{output.token}:{action}",
+                f"webapp:{output.token}"
+                if action == "editor"
+                else (
+                    action
+                    if action in {"status", "help", "exit", "view_current"}
+                    or action.startswith("check:")
+                    else f"{output.token}:{action}"
+                ),
             )
             for label, action in output.actions
         ]

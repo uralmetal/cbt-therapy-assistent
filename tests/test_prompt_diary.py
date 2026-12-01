@@ -1,0 +1,173 @@
+import hmac
+import json
+import time
+from unittest.mock import AsyncMock
+from urllib.parse import urlencode
+
+import httpx
+
+from src.application.ports import ProviderUnavailable
+from src.domain.review import DialogueExtraction, QuotedValue
+from src.infrastructure.providers import Telegram
+from src.interfaces.http import create_app
+
+SITUATION = "На станции отменили поезд."
+THOUGHT = "Придётся менять маршрут."
+NEXT = "Какие чувства вы заметили, когда поезд отменили?"
+EDITOR_TOKEN = "1234:test-bot-token"
+
+
+def turn(values=(), question=None, field=None):
+    return DialogueExtraction(
+        other_episode=False,
+        values=[QuotedValue(field=key, quote=value) for key, value in values],
+        clarification=None,
+        question=question,
+        question_field=field,
+    )
+
+
+def enable_prompt(session):
+    session.diary.story_review = True
+    session.diary.prompt_dialogue = True
+
+
+def signed_init(user=1, *, age=0, signing_token=EDITOR_TOKEN):
+    args = {"user": json.dumps({"id": user}), "auth_date": str(int(time.time()) - age)}
+    data = "\n".join(f"{key}={value}" for key, value in sorted(args.items()))
+    key = hmac.digest(b"WebAppData", signing_token.encode(), "sha256")
+    return {
+        "X-Telegram-Init-Data": urlencode(
+            {**args, "hash": hmac.digest(key, data.encode(), "sha256").hex()}
+        )
+    }
+
+
+async def test_prompt_selects_next_question_and_resumes_after_restart(session):
+    enable_prompt(session)
+    session.model.converse = AsyncMock(
+        side_effect=[
+            turn([("С", SITUATION)], NEXT, "Э"),
+            turn([("Э", "Досада")], "Что вы подумали в этот момент?", "М"),
+        ]
+    )
+    await session.say(f"Начать запись. {SITUATION}")
+    assert NEXT in session.chat.latest()[2]
+    assert session.state().draft.dialogue_field == "Э"
+    session.restart()
+    enable_prompt(session)
+    await session.say("/start")
+    assert NEXT in session.chat.latest()[2]
+    assert session.model.converse.await_count == 1
+    await session.say("Досада")
+    draft_sent = session.model.converse.await_args.args[1]
+    assert draft_sent.dialogue_field == "Э"
+    assert draft_sent.dialogue[0].user == SITUATION
+    assert draft_sent.dialogue[0].question == NEXT
+    assert session.state().draft.fields == {"С": [SITUATION], "Э": ["Досада"]}
+    await session.press("К итогу")
+    assert set(session.chat.latest()[3]) == {"Сохранить", "Изменить", "Отменить"}
+
+
+async def test_failed_dialogue_turn_retries_original_input_after_restart(session):
+    enable_prompt(session)
+    session.model.converse = AsyncMock(
+        side_effect=[
+            turn([("С", SITUATION)], "Что вы подумали?", "М"),
+            ProviderUnavailable(),
+            turn([("М", THOUGHT)], NEXT, "Э"),
+        ]
+    )
+    await session.say(f"Начать запись. {SITUATION}")
+    await session.say(THOUGHT)
+    assert session.state().pending[session.state().ordinary_input].text == THOUGHT
+    session.restart()
+    enable_prompt(session)
+    await session.say("/start")
+    await session.press("Повторить обработку")
+    assert session.model.converse.await_args.args[0] == THOUGHT
+    assert session.state().draft.fields["М"] == [THOUGHT]
+    assert [turn.user for turn in session.state().draft.dialogue] == [SITUATION, THOUGHT]
+    assert session.state().ordinary_input is None
+
+
+async def test_authenticated_editor_updates_one_draft_without_model_calls(session):
+    enable_prompt(session)
+    session.model.converse = AsyncMock(
+        return_value=turn([("С", SITUATION)], "Что вы подумали?", "М")
+    )
+    await session.say(f"Начать запись. {SITUATION}")
+    await session.press("К итогу")
+    token = session.chat.latest()[3]["Изменить"].removeprefix("webapp:")
+    stale_save = session.callback("Сохранить")
+    safety_calls = list(session.model.safety_seen)
+    callback_ack = AsyncMock()
+    app = create_app(
+        session.diary,
+        secret="test",
+        allowed=frozenset({1, 2}),
+        ready=AsyncMock(return_value=True),
+        callback_ack=callback_ack,
+        editor_token=EDITOR_TOKEN,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://test"
+    ) as http:
+        url = f"/editor/draft?version={token}"
+        assert (await http.get("/editor")).status_code == 200
+        assert (await http.get(url)).status_code == 403
+        assert (await http.get(url, headers=signed_init(age=3600))).status_code == 403
+        assert (
+            await http.get(url, headers=signed_init(signing_token="invalid"))
+        ).status_code == 403
+        assert (await http.get(url, headers=signed_init(user=3))).status_code == 403
+        assert (await http.get(url, headers=signed_init(user=2))).status_code == 409
+        draft = await http.get(url, headers=signed_init())
+        assert draft.json()["fields"] == {"С": SITUATION, "М": "", "Э": "", "Р": ""}
+        assert draft.headers["cache-control"] == "no-store"
+        fields = {"С": SITUATION, "М": THOUGHT, "Э": "Стыд\nОбида", "Р": ""}
+        assert (
+            await http.post(url, headers=signed_init(), json={"fields": {"С": ""}})
+        ).status_code == 422
+        changed = await http.post(url, headers=signed_init(), json={"fields": fields})
+        assert changed.json() == {"updated": True, "delivered": True}
+        assert (
+            await http.post(url, headers=signed_init(), json={"fields": fields})
+        ).status_code == 409
+    await session.diary.handle(stale_save)
+    assert session.state().draft.fields["Э"] == ["Стыд", "Обида"]
+    assert session.model.converse.await_count == 1
+    assert session.model.safety_seen == safety_calls
+    assert not session.cards()
+    await session.press("Сохранить")
+    assert len(session.cards()) == 1
+    assert session.state().draft is None
+
+
+async def test_final_buttons_open_authenticated_mini_app(session):
+    captured = []
+
+    def provider(request):
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 25}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as http:
+        bot = Telegram(http, EDITOR_TOKEN, editor_origin="https://review.onrender.com")
+        await bot.send(1, "Итог", [("Изменить", "webapp:example"), ("Сохранить", "save")])
+    assert captured[0]["reply_markup"]["inline_keyboard"] == [
+        [{"text": "Изменить", "web_app": {"url": "https://review.onrender.com/editor?v=example"}}],
+        [{"text": "Сохранить", "callback_data": "save"}],
+    ]
+
+
+async def test_complete_story_automatically_reaches_review_without_saving(session):
+    enable_prompt(session)
+    event = SITUATION + f" Мои мысли — {THOUGHT} Мои эмоции — досада. Мои реакции — сел."
+    session.model.converse = AsyncMock(
+        return_value=turn([("С", SITUATION), ("М", THOUGHT), ("Э", "досада"), ("Р", "сел")])
+    )
+    await session.say(f"Начать запись. {event}")
+    assert session.state().draft.review
+    assert set(session.chat.latest()[3]) == {"Сохранить", "Изменить", "Отменить"}
+    assert not session.cards()
+    assert session.model.converse.await_count == 1

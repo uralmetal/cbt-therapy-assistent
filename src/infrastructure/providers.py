@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from src.application.ports import ProviderUnavailable
 from src.domain.dialogue import MAX_FIELD, Extraction, SmerField, Span
-from src.domain.review import StartIntent, StoryExtraction
+from src.domain.review import DialogueExtraction, StartIntent, StoryExtraction
 
 LOG = logging.getLogger("uvicorn.error")
 PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
@@ -43,6 +43,7 @@ class Gemini:
         self.safety_prompt = (PROMPTS / "safety.md").read_text(encoding="utf-8")
         self.intent_prompt = (PROMPTS / "intent.md").read_text(encoding="utf-8")
         self.story_prompt = (PROMPTS / "story.md").read_text(encoding="utf-8")
+        self.dialogue_prompt = (PROMPTS / "conversation.md").read_text(encoding="utf-8")
 
     async def safety(self, text):
         result = await self._generate(self.safety_prompt, {"text": text}, SafetyResult)
@@ -80,6 +81,20 @@ class Gemini:
             self.story_prompt,
             {"text": text, "field": field, "situation": situation, "edit": edit},
             StoryExtraction,
+        )
+
+    async def converse(self, text, draft):
+        return await self._generate(
+            self.story_prompt + "\n\n" + self.dialogue_prompt,
+            {
+                "text": text,
+                "field": draft.dialogue_field,
+                "fields": draft.fields,
+                "skipped": sorted(draft.skipped),
+                "observations": draft.observations,
+                "history": [turn.model_dump() for turn in draft.dialogue[-6:]],
+            },
+            DialogueExtraction,
         )
 
     async def _generate(self, prompt, data, schema):
@@ -132,9 +147,16 @@ class Gemini:
 
 
 class Telegram:
-    def __init__(self, http: httpx.AsyncClient, token: str):
+    def __init__(self, http: httpx.AsyncClient, token: str, *, editor_origin=""):
         self.http = http
+        self.editor_origin = editor_origin
         self.base = f"https://api.telegram.org/bot{token}"
+
+    def _button(self, label, action):
+        if self.editor_origin and action.startswith("webapp:"):
+            token = action.removeprefix("webapp:")
+            return {"text": label, "web_app": {"url": f"{self.editor_origin}/editor?v={token}"}}
+        return {"text": label, "callback_data": action}
 
     async def send(self, subject, text, buttons):
         if len(text.encode("utf-16-le")) // 2 > 4096:
@@ -145,9 +167,7 @@ class Telegram:
                 "chat_id": subject,
                 "text": text,
                 "reply_markup": {
-                    "inline_keyboard": [
-                        [{"text": label, "callback_data": action}] for label, action in buttons
-                    ]
+                    "inline_keyboard": [[self._button(label, action)] for label, action in buttons]
                 },
             },
         )

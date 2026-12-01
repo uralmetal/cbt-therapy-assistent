@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Редактирование СМЭР-карточки</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="/editor/app.js" defer></script>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --background: var(--tg-theme-bg-color, Canvas);
+      --text: var(--tg-theme-text-color, CanvasText);
+      --border: var(--tg-theme-section-separator-color, GrayText);
+      --button: var(--tg-theme-button-color, #245cdd);
+      --button-text: var(--tg-theme-button-text-color, white);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--background); color: var(--text); font: 16px system-ui, sans-serif; }
+    main { max-width: 39rem; margin: auto; padding: 1.25rem 1rem 2rem; }
+    h1 { margin: 0 0 .45rem; line-height: 1.15; font-size: 1.5rem; }
+    p { margin: 0 0 1rem; line-height: 1.45; }
+    label { display: block; font-weight: 650; margin: .85rem 0 .3rem; }
+    textarea {
+      width: 100%; min-height: 4.3rem; padding: .65rem .75rem; resize: vertical;
+      border: 1px solid var(--border); border-radius: .65rem; background: var(--background);
+      color: var(--text); font: inherit; line-height: 1.4;
+    }
+    textarea:focus, button:focus-visible { outline: 2px solid var(--button); outline-offset: 2px; }
+    .actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: 1rem; }
+    button {
+      cursor: pointer; min-height: 2.8rem; border-radius: .65rem; padding: .6rem .9rem;
+      border: 1px solid var(--border); background: var(--background); color: var(--text); font: inherit;
+    }
+    button[type=submit] { background: var(--button); color: var(--button-text); border-color: transparent; }
+    button:disabled { opacity: .6; cursor: default; }
+    #status { margin-top: .8rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Изменить карточку</h1>
+    <p>Пишите отдельные пункты с новой строки.</p>
+    <form id="card">
+      <label for="s">С · Ситуация</label><textarea id="s" name="С" rows="3" maxlength="650" disabled></textarea>
+      <label for="m">М · Мысли</label><textarea id="m" name="М" rows="3" maxlength="650" disabled></textarea>
+      <label for="e">Э · Эмоции</label><textarea id="e" name="Э" rows="2" maxlength="650" disabled></textarea>
+      <label for="r">Р · Реакции</label><textarea id="r" name="Р" rows="2" maxlength="650" disabled></textarea>
+      <div class="actions">
+        <button id="submit" type="submit" disabled>Применить правки</button>
+        <button id="back" type="button">Назад</button>
+      </div>
+    </form>
+    <p id="status" role="status" aria-live="polite">Загружаю карточку…</p>
+  </main>
+</body>
+</html>

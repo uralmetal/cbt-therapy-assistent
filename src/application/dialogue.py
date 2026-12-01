@@ -123,7 +123,7 @@ def route_text(state, text, new_episode, *, story_review=False):
     return None, field
 
 
-def reply_for(state, notice=None, mode=None, *, free_text_review=False):
+def reply_for(state, notice=None, mode=None, *, free_text_review=False, prompt_dialogue=False):
     if state.saving:
         text = (
             "Результат сохранения неизвестен."
@@ -158,6 +158,8 @@ def reply_for(state, notice=None, mode=None, *, free_text_review=False):
             "Отменить текущий черновик?\n\n" + draft.snapshot(),
             [("Подтвердить отмену", "cancel_yes"), ("Вернуться", "view")],
         )
+    if prompt_dialogue:
+        return prompt_reply(state, notice)
     actions = [("Отменить запись", "cancel"), ("Показать карточку", "view")]
     if state.ordinary_input:
         actions += [("Повторить обработку", "continue"), ("Отказаться от реплики", "discard")]
@@ -214,3 +216,33 @@ def reply_for(state, notice=None, mode=None, *, free_text_review=False):
     if notice == question:
         notice = None
     return "\n\n".join(filter(None, [notice, question])), actions
+
+
+def prompt_reply(state, notice):
+    draft = state.draft
+    if draft.review:
+        actions = [("Изменить", "editor"), ("Отменить", "cancel")]
+        if draft.has_situation and not draft.conflicts and not state.clarification:
+            actions.insert(0, ("Сохранить", "save"))
+        else:
+            notice = "Укажите ситуацию в редакторе, чтобы сохранить карточку."
+        return "\n\n".join(filter(None, [notice, draft.snapshot()])), actions
+
+    actions = [("Отменить запись", "cancel")]
+    if state.ordinary_input:
+        actions[:0] = [("Повторить обработку", "continue"), ("Отказаться от реплики", "discard")]
+        text = notice or "Есть необработанная реплика. Повторите обработку или откажитесь от неё."
+        return text, actions
+
+    actions.insert(0, ("К итогу", "finish_dialogue"))
+    if state.clarification and state.clarification.quote:
+        text = clarification_text(state.clarification)
+        actions[:0] = [("Подтвердить", "quote_yes"), ("Пропустить фрагмент", "quote_no")]
+    elif draft.dialogue_question:
+        text = draft.dialogue_question
+    elif draft.fields and draft.next_field:
+        draft.dialogue_field = draft.next_field
+        text = QUESTIONS[draft.dialogue_field]
+    else:
+        text = "Какую ситуацию вы хотите разобрать? Можно рассказать всё одним сообщением."
+    return "\n\n".join(filter(None, dict.fromkeys([notice, text]))), actions

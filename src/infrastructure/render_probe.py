@@ -204,3 +204,68 @@ async def run_story_render_probe(store, model, key, probe_id):
         )
     except StorageUnavailable:
         LOG.warning("Story smoke context failed: storage unavailable")
+
+
+async def run_prompt_render_probe(store, model, key, probe_id):
+    """Check recovery and manual editing on synthetic data without a Telegram recipient."""
+    fixture_key = sha256(f"{probe_id}:prompt-editor".encode()).digest()
+    user = (1 << 62) | int.from_bytes(fixture_key[:7], "big")
+    subject = subject_key(user, key)
+    situation = "В придуманном городе на учебной станции отменили поезд."
+    text = "Начать запись. " + situation
+    chat = ProbeChat()
+
+    def diary():
+        return Diary(
+            store,
+            model,
+            chat,
+            {text, "/start"}.__contains__,
+            key,
+            story_review=True,
+            prompt_dialogue=True,
+        )
+
+    try:
+        async with store.transaction(subject) as transaction:
+            if transaction.state.generation:
+                LOG.info("Prompt and editor smoke skipped: this run was already started")
+                return
+
+        await diary().handle(Event(1, user, 1, text=text))
+        async with store.transaction(subject) as transaction:
+            draft = transaction.state.draft
+            question = draft.dialogue_question if draft else None
+            started = bool(draft and draft.has_situation and draft.dialogue)
+        restarted = diary()
+        await restarted.handle(Event(2, user, 2, text="/start"))
+        resumed = bool(question and question in chat.text and "К итогу" in chat.buttons)
+        edited = False
+        if resumed:
+            await restarted.handle(
+                Event(3, user, chat.message_id, callback=chat.buttons["К итогу"])
+            )
+            editor = chat.buttons.get("Изменить", "")
+            if editor.startswith("webapp:"):
+                version = editor.removeprefix("webapp:")
+                fields = await restarted.editor_snapshot(user, version)
+                if fields:
+                    fields["Э"] = "Досада"
+                    delivered = await restarted.apply_editor(user, version, fields)
+                    current_version = chat.buttons.get("Изменить", "").removeprefix("webapp:")
+                    updated = await restarted.editor_snapshot(user, current_version)
+                    edited = bool(
+                        delivered is True
+                        and updated
+                        and updated["Э"] == "Досада"
+                        and "Сохранить" in chat.buttons
+                    )
+        LOG.info(
+            "Prompt and editor smoke: %s (dialogue=%s, resumed=%s, edited=%s)",
+            "PASS" if started and resumed and edited else "FAIL",
+            started,
+            resumed,
+            edited,
+        )
+    except StorageUnavailable:
+        LOG.warning("Prompt and editor smoke failed: storage unavailable")

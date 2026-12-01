@@ -17,7 +17,11 @@ from src.application.service import Diary
 from src.domain.events import subject_key
 from src.infrastructure.postgres import PostgresStore, migrate
 from src.infrastructure.providers import Gemini, Telegram
-from src.infrastructure.render_probe import run_render_probe, run_story_render_probe
+from src.infrastructure.render_probe import (
+    run_prompt_render_probe,
+    run_render_probe,
+    run_story_render_probe,
+)
 from src.interfaces.http import create_app
 
 
@@ -76,7 +80,14 @@ def app_factory():
         raise ValueError("invalid automatic Telegram webhook configuration")
     store = PostgresStore(_dsn("DATABASE_URL"), per_minute, per_day)
     http = httpx.AsyncClient(timeout=httpx.Timeout(4), trust_env=False)
-    telegram = Telegram(http, token)
+    prompt_dialogue = os.environ.get("CBT_PROMPT_DIALOGUE", "0").strip()
+    if prompt_dialogue not in {"0", "1"}:
+        raise ValueError("invalid prompt dialogue mode")
+    if prompt_dialogue == "1" and not re.fullmatch(
+        r"https://[a-z0-9][a-z0-9-]*\.onrender\.com", render_origin
+    ):
+        raise ValueError("Telegram editor requires Render HTTPS origin")
+    telegram = Telegram(http, token, editor_origin=render_origin if prompt_dialogue == "1" else "")
     gemini = Gemini(http, _required("GEMINI_API_KEY"), _required("GEMINI_MODEL"))
 
     def admit(text):
@@ -115,7 +126,8 @@ def app_factory():
         key,
         uat_run=uat_run,
         free_text_review=free_text_review == "1",
-        story_review=story_review == "1",
+        story_review=story_review == "1" or prompt_dialogue == "1",
+        prompt_dialogue=prompt_dialogue == "1",
     )
     probe_id = os.environ.get("CBT_RENDER_PROBE_ID", "").strip()
 
@@ -133,6 +145,8 @@ def app_factory():
                 log.info("Synthetic free-text review enabled for approved Telegram accounts")
             if diary.story_review:
                 log.info("Intent routing and whole-story extraction enabled")
+            if diary.prompt_dialogue:
+                log.info("Prompt-driven diary and Telegram editor enabled")
             if uat_run:
                 if rehearsal_id:
                     destination = await store.approved_uat_rehearsal(*uat_run, rehearsal_id)
@@ -158,7 +172,9 @@ def app_factory():
                 log.info("Telegram webhook verified by Bot API")
             if probe_id:
                 log.info("Gemini smoke model=%s", gemini.model)
-                if diary.story_review:
+                if diary.prompt_dialogue:
+                    await run_prompt_render_probe(store, gemini, key, probe_id)
+                elif diary.story_review:
                     await run_story_render_probe(store, gemini, key, probe_id)
                 else:
                     await run_render_probe(store, gemini, admit, key, probe_id)
@@ -174,6 +190,7 @@ def app_factory():
         ready=store.ready,
         callback_ack=telegram.acknowledge_callback,
         lifespan=lifespan,
+        editor_token=token if diary.prompt_dialogue else None,
     )
 
 
