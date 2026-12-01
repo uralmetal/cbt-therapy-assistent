@@ -1,12 +1,6 @@
 import re
 
-from src.domain.dialogue import (
-    QUESTIONS,
-    Draft,
-    Span,
-    clearly_ambiguous,
-    explicitly_owns_span,
-)
+from src.domain.dialogue import FIELDS, QUESTIONS, Draft, Span, clearly_ambiguous
 from src.domain.review import Clarification
 
 YES = {
@@ -25,6 +19,63 @@ _REPORTED = re.compile(
     r"\b(?:сказал[аи]?|написал[аи]?|ответил[аи]?|произн[её]с(?:ла|ли)?)\b",
     re.IGNORECASE,
 )
+_SECTION = re.compile(
+    r"(?<!\w)(?:(?P<s>с(?=\s*:)|(?:у меня произошла следующая )?ситуация|"
+    r"случилась такая ситуация)|"
+    r"(?P<m>м(?=\s*:)|(?:мои |моя )?мысл(?:и|ь)(?: в (?:этот|тот) момент)?)|"
+    r"(?P<e>э(?=\s*:)|(?:мои |моя )?эмоци(?:и|я)|мои чувства)|"
+    r"(?P<r>р(?=\s*:)|(?:мои |моя )?реакци(?:и|я)|мои действия))"
+    r"\s*(?:(?:были такими|была такой|такие|такая)\s*)?[:—–-]",
+    re.IGNORECASE,
+)
+_SECTION_FIELDS = dict(zip(("s", "m", "e", "r"), FIELDS, strict=True))
+_GENERIC_FEELING = re.compile(
+    r"\b(?:ужасно|плохо|нехорошо|нормально|странно|неприятно|тяжело)\b", re.IGNORECASE
+)
+_FEELING_REPORT = re.compile(
+    r"\b(?:я\s+)?(?:по)?чувствовал[аи]?\s+себя\s+" + _GENERIC_FEELING.pattern,
+    re.IGNORECASE,
+)
+_EMOTION_PREFIX = re.compile(
+    r"^\s*(?:(?:я\s+)?(?:испыт\w+|(?:по)?чувств\w+|ощут\w+)"
+    r"(?:\s+себя)?|(?:мои\s+)?эмоции|мне|это(?:\s+чувство)?|чувство)\s*[:—–-]?\s+",
+    re.IGNORECASE,
+)
+_EMOTION_EDIT = re.compile(
+    r"^\s*(?:исправ\w+|поправ\w+|замени\w+|измени\w+)\s+(?:поле\s+)?"
+    r"эмоци(?:ю|и|я|й)\s*[:—–-]\s*(?P<value>.+)$|"
+    r"^(?P<before>.+?)[.!]\s*(?:разбери\s+(?:эту|это)\s+фразу\s+и\s+)?"
+    r"(?:исправ\w+|поправ\w+|измени\w+)\s+эмоци(?:ю|и)[.!]?$",
+    re.IGNORECASE | re.DOTALL,
+)
+_EMOTION_TERM = re.compile(
+    r"(?:(?:сильн\w*|л[её]гк\w*|глубок\w*|небольш\w*)\s+)?"
+    r"(?:стыд(?:а|ом|е|у)?|обид(?:а|у|е|ой|ы|ою)|тревог\w*|тревожн\w*|"
+    r"страх(?:а|ом|е|у)?|страшно|злост\w*|"
+    r"зол|зла|сердит\w*|раздраж\w*|досад\w*|вин[аыуое]|виноват\w*|"
+    r"груст\w*|печал\w*|радост\w*|счаст\w*|восторг\w*|"
+    r"паник\w*|испуг\w*|удивлен\w*|удивлён\w*|растерян\w*|"
+    r"отвращен\w*|неприязн\w*|завист\w*|ревност\w*|"
+    r"разочарован\w*|гореч\w*|бессили\w*|отчаяни\w*|"
+    r"облегчен\w*|облегчён\w*|спокойств\w*|благодарност\w*|"
+    r"смущен\w*|смущён\w*|волнени\w*|неловк\w*|воодушевлен\w*|умиротвор\w*)",
+    re.IGNORECASE,
+)
+_DIRECT_EMOTION = re.compile(
+    r"^(?:(?:я\s+)?(?:зол|зла|сердит\w*|раздраж[её]н\w*|расстроен\w*)\b|"
+    r"(?:я\s+)?(?:испыт\w+|(?:по)?чувств\w+)\s+)",
+    re.IGNORECASE,
+)
+_THOUGHT_SENTENCE = re.compile(
+    r"^(?:(?:он|она|они)\s+(?:счита\w+|дума\w+)\s+(?:меня|обо мне|что я)\b|"
+    r"я\s+подумал[аи]?\s*[:,])",
+    re.IGNORECASE,
+)
+_THOUGHT_QUALIFIER = re.compile(
+    r"(?:^|[.!?]\s*)(?:наверное|вероятно|возможно|видимо|может быть)\s*,\s*$",
+    re.IGNORECASE,
+)
+_LABEL = {"С": "Ситуация", "М": "Мысли", "Э": "Эмоции", "Р": "Реакции"}
 _REASONS = {
     "interpretation": "Здесь есть оценка ситуации. Что конкретно вы увидели или услышали?",
     "author": "Пока неясно, чьи это слова. Какая мысль возникла у вас?",
@@ -32,16 +83,44 @@ _REASONS = {
 }
 
 
-def clarification_text(item):
+def emotion_edit_value(text):
+    match = _EMOTION_EDIT.fullmatch(text)
+    return (match["value"] or match["before"]).strip() if match else None
+
+
+def emotion_values(text, *, named_only=False):
+    """Keep verbatim emotion names from a short value or a simple explicit list."""
+    text = text.strip(" .!?«»")
+    while (body := _EMOTION_PREFIX.sub("", text, count=1)) != text:
+        text = body.strip()
+    if not text or re.search(r"\b(?:не испытывал|не чувствовал|не|ни)\b", text, re.IGNORECASE):
+        return []
+    parts = [part.strip() for part in re.split(r"\s*(?:[,;•]|\bи\b)\s*", text) if part.strip()]
+    if parts and all(_EMOTION_TERM.fullmatch(part) for part in parts):
+        return parts
+    if named_only or not parts:
+        return []
+    # Rare emotion names returned by the model are allowed as concise fragments.
+    if all(
+        not _GENERIC_FEELING.fullmatch(part)
+        and bool(re.fullmatch(r"[а-яё-]+", part, re.IGNORECASE))
+        for part in parts
+    ):
+        return parts
+    return []
+
+
+def clarification_text(item, observation=None):
     if item.quote:
-        labels = {"С": "«Ситуация»", "М": "«Мысли»", "Э": "«Эмоции»", "Р": "«Реакции»"}
-        return f"Отнести вашу фразу «{item.quote}» к полю {labels[item.field]}?"
+        return f"Отнести вашу фразу «{item.quote}» к полю «{_LABEL[item.field]}»?"
     if item.reason == "interpretation" and item.field == "С":
         return _REASONS["interpretation"]
     if item.reason == "author" and item.field == "М":
         return _REASONS["author"]
     if item.reason == "mixed":
         return _REASONS["mixed"] + " " + QUESTIONS[item.field]
+    if observation:
+        return f"Вы упомянули «{observation}». {QUESTIONS[item.field]}"
     return QUESTIONS[item.field]
 
 
@@ -75,31 +154,105 @@ def _reported_thought(source, start, end):
     )
 
 
+def _section_for(span, sections):
+    matching = None
+    for section in sections:
+        if section.start() >= span.end:
+            break
+        if span.start < section.end():
+            return None
+        matching = _SECTION_FIELDS[section.lastgroup]
+    return matching
+
+
+def _overlaps(span, occupied):
+    return any(span.start < end and span.end > start for start, end in occupied)
+
+
+def _is_emotional_sentence(quote):
+    return bool(
+        _DIRECT_EMOTION.match(quote.strip())
+        and not re.search(r"\b(?:по)?чувствовал[аи]?\s*,?\s+что\b", quote, re.IGNORECASE)
+    )
+
+
+def _thought_values(source, spans, *, complete):
+    thoughts = []
+    for span in spans:
+        lead = _THOUGHT_QUALIFIER.search(source[: span.start])
+        start = lead.start() if lead else span.start
+        text = source[start : span.end].lstrip(" .!?")
+        thoughts.append((start, text))
+    if complete:
+        for match in re.finditer(r"[^.!?\n]+", source):
+            sentence = match.group().strip()
+            if (
+                _THOUGHT_SENTENCE.match(sentence)
+                and not clearly_ambiguous(sentence, "М")
+                and not _reported_thought(source, match.start(), match.end())
+                and not any(text.strip() in sentence for _, text in thoughts)
+            ):
+                thoughts.append((match.start(), sentence))
+    return list(dict.fromkeys(value for _, value in sorted(thoughts)))
+
+
+def _observe(updated, field, quote, noticed):
+    quote = quote.strip(" .!?")
+    if quote and len(quote) <= 160 and field not in updated.fields:
+        updated.observations.setdefault(field, quote)
+        noticed.setdefault(field, quote)
+
+
 def apply_story(draft, source, result, field, *, edit):
-    """Apply independently grounded values and keep at most one question outside the fields."""
+    """Apply grounded values for the active question and explicitly headed fields."""
     updated = draft.model_copy(deep=True)
+    sections = list(_SECTION.finditer(source))
     values = {}
     occupied = []
+    noticed = {}
     rejected = None
+    emotion_correction = None
+    primary = field or "С"
+    if not edit and primary != "Э" and (feeling := _FEELING_REPORT.search(source)):
+        _observe(updated, "Э", feeling.group(), noticed)
     for value in result.values:
-        if edit and value.field != field:
-            continue
         span = next(
-            (
-                span
-                for span in _quote_spans(source, value)
-                if (field is None or value.field == field or explicitly_owns_span(source, span))
-                and not any(span.start < end and span.end > start for start, end in occupied)
-            ),
+            (span for span in _quote_spans(source, value) if not _overlaps(span, occupied)),
             None,
         )
         if span is None:
-            rejected = rejected or value.field
+            if value.field == primary:
+                rejected = primary
+            continue
+        section = _section_for(span, sections)
+        if value.field == "М" and _is_emotional_sentence(span.quote):
+            if section == "М" and not edit:
+                emotion_correction = span.quote
+            else:
+                _observe(updated, "Э", span.quote, noticed)
+            continue
+        if value.field != primary and (edit or section != value.field):
+            if not edit:
+                _observe(updated, value.field, span.quote, noticed)
+            continue
+        if value.field == "Э" and not emotion_values(span.quote):
+            _observe(updated, "Э", span.quote, noticed)
             continue
         occupied.append((span.start, span.end))
-        values.setdefault(value.field, []).append(span.quote)
+        values.setdefault(value.field, []).append(span)
 
-    for target, extracts in values.items():
+    if not edit:
+        for observation in result.observations:
+            if observation.field != primary and next(_quote_spans(source, observation), None):
+                _observe(updated, observation.field, observation.quote, noticed)
+
+    for target, spans in values.items():
+        if target == "М":
+            extracts = _thought_values(source, spans, complete=field == "М")
+        elif target == "Э":
+            extracts = [emotion for span in spans for emotion in emotion_values(span.quote)]
+        else:
+            extracts = [span.quote for span in spans]
         proposal = Draft(episode=draft.episode)
         if not proposal.put(target, extracts):
             rejected = rejected or target
@@ -111,8 +264,22 @@ def apply_story(draft, source, result, field, *, edit):
                 extracts = [*updated.fields[target], *extracts]
             if not updated.put(target, extracts):
                 rejected = rejected or target
+        if target in updated.fields:
+            updated.observations.pop(target, None)
 
     question = result.clarification
+    if (
+        question
+        and question.field == "М"
+        and question.quote
+        and _is_emotional_sentence(question.quote)
+    ):
+        span = next(_quote_spans(source, question), None)
+        if span and _section_for(span, sections) == "М" and not edit:
+            emotion_correction = question.quote
+        question = None
+    if emotion_correction:
+        question = Clarification(field="Э", reason="mixed", quote=emotion_correction)
     if question and (
         (edit and question.field != field)
         or question.field in updated.conflicts
@@ -125,11 +292,18 @@ def apply_story(draft, source, result, field, *, edit):
             question.reason != "mixed"
             or span is None
             or len(question.quote) > 160
-            or any(span.start < end and span.end > start for start, end in occupied)
+            or _overlaps(span, occupied)
             or question.quote in updated.fields.get(question.field, [])
+            or (
+                question.field == "Э"
+                and not _is_emotional_sentence(question.quote)
+                and not emotion_values(question.quote)
+            )
         ):
             question = question.model_copy(update={"quote": None})
-    if question is None and rejected:
+    if question and field is not None and question.field != field and not emotion_correction:
+        question = None
+    if question is None and rejected and rejected not in updated.fields:
         question = Clarification(field=rejected, reason="missing")
     if question is None and field is not None and field not in values:
         question = Clarification(field=field, reason="missing")
@@ -140,11 +314,30 @@ def apply_story(draft, source, result, field, *, edit):
         updated.edit_field = None
     if question and field is None and updated.fields:
         updated.review = False
-    return updated, question
+    notice = None
+    noticed = {label: quote for label, quote in noticed.items() if label not in updated.fields}
+    if field and updated.fields.get(field) != draft.fields.get(field) and updated.next_field:
+        notice = f"Записано в поле «{_LABEL[field]}» — " + " • ".join(updated.fields[field])
+    if noticed:
+        fragments = ", ".join(
+            f"«{quote}» ({_LABEL[label].lower()})" for label, quote in noticed.items()
+        )
+        observation = f"Ещё вы упомянули {fragments}. Пока оставлю это вне карточки."
+        notice = "\n\n".join(filter(None, [notice, observation]))
+    return updated, question, notice
 
 
 def apply_confirmed_quote(draft, clarification):
-    if clarification and clarification.quote:
-        values = [*draft.fields.get(clarification.field, []), clarification.quote]
-        return draft.put(clarification.field, values)
-    return False
+    if not clarification or not clarification.quote:
+        return False
+    field = clarification.field
+    additions = emotion_values(clarification.quote) if field == "Э" else [clarification.quote]
+    if not additions and field == "Э":
+        additions = [
+            match.group()
+            for word in re.finditer(r"[а-яё]+", clarification.quote, re.IGNORECASE)
+            if (match := _EMOTION_TERM.fullmatch(word.group()))
+        ]
+    if not additions:
+        return False
+    return draft.put(field, [*draft.fields.get(field, []), *additions])

@@ -5,7 +5,7 @@ from src.domain.review import Clarification, QuotedValue, StartIntent, StoryExtr
 
 SITUATION = "На станции отменили поезд."
 THOUGHT = "Мне придётся изменить маршрут."
-EMOTION = "Досада."
+EMOTION = "Досада"
 REACTION = "Я сел на скамейку."
 STORY = f"{SITUATION} Моя мысль: {THOUGHT} Мои эмоции: {EMOTION} Мои реакции: {REACTION}"
 FIELDS = {"С": [SITUATION], "М": [THOUGHT], "Э": [EMOTION], "Р": [REACTION]}
@@ -118,7 +118,7 @@ async def test_story_keeps_grounded_fields_but_rejects_foreign_and_fabricated_qu
             Clarification(field="М", reason="author", quote="Срок прошёл"),
         ),
     )
-    await session.say(f"Начать запись. {situation} {REACTION}")
+    await session.say(f"Начать запись. {situation} Мои реакции: {REACTION}")
     assert session.state().draft.fields == {"С": [situation], "Р": [REACTION]}
     assert "чьи это слова" in session.chat.latest()[2]
     assert "Подтвердить" not in session.chat.latest()[3]
@@ -140,3 +140,84 @@ async def test_late_router_response_cannot_open_an_episode(session):
     await task
     assert session.state().draft is None
     session.model.extract_story.assert_not_awaited()
+
+
+async def test_reply_to_situation_keeps_unmarked_emotions_outside_card(session):
+    situation = "Начальник при коллегах сделал замечание."
+    response = f"{situation} Я почувствовала себя ужасно."
+    enable_review(session, extraction=result([("С", situation), ("Э", "ужасно")]))
+    await session.say("Начать запись")
+    await session.say(response)
+    session.model.extract_story.assert_awaited_once_with(response, "С", None, edit=False)
+    assert session.state().draft.fields == {"С": [situation]}
+    assert "вне карточки" in session.chat.latest()[2]
+    assert "Какая мысль" in session.chat.latest()[2]
+
+    first = "Он считает меня некомпетентной"
+    second = "Наверное, я плохо справляюсь со своей работой"
+    session.model.extract_story.return_value = result(
+        [("М", "я плохо справляюсь со своей работой")]
+    )
+    await session.say(f"{first}. {second}.")
+    assert session.state().draft.fields["М"] == [first, second]
+    assert "Какая мысль" not in session.chat.latest()[2]
+    assert "почувствовала себя ужасно" in session.chat.latest()[2]
+    assert "Какую эмоцию" in session.chat.latest()[2]
+    assert "Э" not in session.state().draft.fields
+    await session.say("Я испытывала стыд и обиду.")
+    assert session.state().draft.fields["Э"] == ["стыд", "обиду"]
+    assert session.model.extract_story.await_count == 2
+
+
+async def test_reply_to_situation_accepts_explicitly_headed_emotions(session):
+    text = f"{SITUATION} Мои эмоции — стыд и обида."
+    enable_review(session, extraction=result([("С", SITUATION), ("Э", "стыд и обида")]))
+    await session.say("Начать запись")
+    await session.say(text)
+    assert session.state().draft.fields["Э"] == ["стыд", "обида"]
+    assert "Какая мысль" in session.chat.latest()[2]
+
+
+async def test_emotion_edit_from_review_extracts_names_without_overwriting_other_fields(session):
+    enable_review(session)
+    await session.say(f"Начать запись. {STORY}")
+    stale = session.callback("Сохранить")
+    await session.say("Исправь эмоцию - я испытывала стыд и обиду")
+    assert session.state().draft.fields == {**FIELDS, "Э": ["стыд", "обиду"]}
+    await session.diary.handle(stale)
+    assert not session.cards()
+    assert session.model.extract_story.await_count == 1
+    assert "Сохранить" in session.chat.latest()[3]
+
+
+async def test_marked_thought_that_names_anger_is_proposed_as_emotion(session):
+    quote = "я зол на неё и на себя"
+    enable_review(
+        session,
+        extraction=result(
+            [("С", SITUATION), ("М", THOUGHT), ("М", quote), ("Р", REACTION)],
+            Clarification(field="М", reason="mixed", quote=quote),
+        ),
+    )
+    await session.say(
+        f"Начать запись. {SITUATION} Мои мысли — {THOUGHT} {quote}. Мои реакции — {REACTION}"
+    )
+    assert session.state().draft.fields["М"] == [THOUGHT]
+    assert "к полю «Эмоции»?" in session.chat.latest()[2]
+    assert "Э" not in session.state().draft.fields
+    await session.say("да")
+    assert session.state().draft.fields["Э"] == ["зол"]
+
+
+async def test_manual_emotion_recovery_cannot_copy_whole_sentence(session):
+    from src.application.ports import ProviderUnavailable
+
+    enable_review(session)
+    await session.say(f"Начать запись. {STORY}")
+    await session.press("Правка Э")
+    sentence = "Во время разговора я испытывала смятение и стыд."
+    session.model.extract_story.side_effect = ProviderUnavailable
+    await session.say(sentence)
+    await session.press("Внести принятую реплику в это поле")
+    assert session.state().draft.fields["Э"] == [EMOTION]
+    assert "названия эмоций" in session.chat.latest()[2]

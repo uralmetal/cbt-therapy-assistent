@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from src.application.dialogue import reply_for, route_text
 from src.application.ports import Chat, Model, ProviderUnavailable, StorageUnavailable, Store
-from src.application.review import NO, YES, apply_confirmed_quote, apply_story
+from src.application.review import NO, YES, apply_confirmed_quote, apply_story, emotion_values
 from src.domain.dialogue import FIELDS, QUESTIONS, START, Draft, checked_spans, clearly_ambiguous
 from src.domain.events import Event, subject_key
 from src.domain.state import Claim, IncomingText, Presentation, SaveIntent
@@ -360,11 +360,20 @@ class Diary:
                 draft.conflicts.pop(field, None)
         if action == "use_input" and draft.edit_field and state.ordinary_input:
             original = state.pending[state.ordinary_input]
+            text = original.text[original.content_start :]
+            values = (
+                emotion_values(text, named_only=True)
+                if self.story_review and draft.edit_field == "Э"
+                else [text]
+            )
+            if not values:
+                return "Перечислите названия эмоций, чтобы внести их в карточку.", None, None, None
             if (
                 original.safety == "clear"
                 and original.episode == draft.episode
-                and draft.put(draft.edit_field, [original.text[original.content_start :]])
+                and draft.put(draft.edit_field, values)
             ):
+                draft.observations.pop(draft.edit_field, None)
                 self._finish_text(state, original.input_id)
                 draft.edit_field = None
                 draft.review = True
@@ -573,7 +582,9 @@ class Diary:
                 before_version = state.draft.version if state.draft else None
                 if item.whole_story:
                     content = content.lstrip(" .,:;!?—–-")
-                notice, action = route_text(state, content, str(uuid4()))
+                notice, action = route_text(
+                    state, content, str(uuid4()), story_review=self.story_review
+                )
                 if action not in FIELDS:
                     if state.draft and state.draft.version != before_version:
                         state.clarification = None
@@ -582,10 +593,9 @@ class Diary:
                 if not had_draft and (start := START.match(content)):
                     content = content[start.end() :].lstrip(" .,:—")
                     item.content_start = len(item.text) - len(content)
+                    item.whole_story = self.story_review
                 item.target_field = action
                 item.explicit_edit = state.draft.edit_field == action
-                if self.story_review and not item.explicit_edit and not state.draft.has_situation:
-                    item.whole_story = True
                 item.episode = state.draft.episode
             draft = state.draft
             if draft.edit_field not in {None, action} or (
@@ -646,10 +656,10 @@ class Diary:
                     if current.fields:
                         return "Сначала завершите текущую запись или подтвердите её отмену.", None
                     return "В рассказе несколько событий. Какое из них хотите разобрать?", None
-                state.draft, state.clarification = apply_story(
+                state.draft, state.clarification, notice = apply_story(
                     current, content, result, field, edit=item.explicit_edit
                 )
-                return None, None
+                return notice, None
             if result.verdict == "other_episode":
                 return "Сначала завершите текущую запись или подтвердите её отмену.", None
             if result.verdict == "ambiguous":

@@ -48,6 +48,7 @@ class Draft(BaseModel):
     fields: dict[SmerField, list[str]] = Field(default_factory=dict)
     skipped: set[SmerField] = Field(default_factory=set)
     conflicts: dict[SmerField, list[str]] = Field(default_factory=dict)
+    observations: dict[SmerField, str] = Field(default_factory=dict)
     review: bool = False
     edit_field: SmerField | None = None
 
@@ -78,12 +79,15 @@ class Draft(BaseModel):
                 self.fields[field] = values
             else:
                 self.fields.pop(field, None)
+        if values:
+            self.observations.pop(field, None)
         self.conflicts.pop(field, None)
         return True
 
     def skip(self, field: SmerField) -> None:
         if field != "С" and field not in self.fields and field not in self.skipped:
             self.skipped.add(field)
+            self.observations.pop(field, None)
             self.version += 1
 
     def snapshot(self) -> str:
@@ -178,12 +182,12 @@ def labeled_fields(text: str) -> dict[SmerField, str] | None:
     return result
 
 
-def apply_labeled(draft: Draft, fields: dict[SmerField, str]) -> bool:
-    if draft.fields.get("С") and "С" in fields and [fields["С"]] != draft.fields["С"]:
+def apply_labeled(draft: Draft, fields: dict[SmerField, list[str]]) -> bool:
+    if draft.fields.get("С") and "С" in fields and fields["С"] != draft.fields["С"]:
         return False
-    for field, value in fields.items():
+    for field, values in fields.items():
         if field not in draft.fields:
-            draft.put(field, [value])
-        elif draft.fields[field] != [value]:
-            draft.conflicts[field] = [value]
+            draft.put(field, values)
+        elif draft.fields[field] != values:
+            draft.conflicts[field] = values
     return True

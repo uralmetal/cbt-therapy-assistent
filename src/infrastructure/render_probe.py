@@ -110,8 +110,12 @@ async def run_story_render_probe(store, model, key, probe_id):
         "Моя эмоция — досада. Моя реакция — я сел на скамейку."
     )
     explicit = "Я хочу сделать новую запись в дневнике. " + story
+    context = "На станции отменили поезд. Я почувствовала себя ужасно."
+    thought = "Он считает меня ненадёжным. Наверное, я плохо подготовился."
+    emotion_edit = "Исправь эмоцию — я испытывала стыд и обиду"
     chat = ProbeChat()
-    diary = Diary(store, model, chat, {story, explicit}.__contains__, key, story_review=True)
+    allowed = {story, explicit, context, thought, emotion_edit}
+    diary = Diary(store, model, chat, allowed.__contains__, key, story_review=True)
     for name, text in (("explicit", explicit), ("confirmed", story)):
         fixture_key = sha256(f"{probe_id}:story:{name}".encode()).digest()
         user = (1 << 62) | int.from_bytes(fixture_key[:7], "big")
@@ -151,3 +155,50 @@ async def run_story_render_probe(store, model, key, probe_id):
                 )
         except StorageUnavailable:
             LOG.warning("Story smoke %s failed: storage unavailable", name)
+
+    fixture_key = sha256(f"{probe_id}:story:context".encode()).digest()
+    user = (1 << 62) | int.from_bytes(fixture_key[:7], "big")
+    subject = subject_key(user, key)
+    try:
+        async with store.transaction(subject) as transaction:
+            if transaction.state.draft is not None:
+                LOG.info("Story smoke context skipped: this run was already started")
+                return
+
+        await diary.handle(Event(1, user, 1, callback="view_current"))
+        await diary.handle(Event(2, user, chat.message_id, callback=chat.buttons["Новая запись"]))
+        await diary.handle(Event(3, user, 3, text=context))
+        async with store.transaction(subject) as transaction:
+            state = transaction.state
+            isolated = (
+                state.draft is not None
+                and set(state.draft.fields) == {"С"}
+                and "вне карточки" in chat.text
+                and QUESTIONS["М"] in chat.text
+            )
+        await diary.handle(Event(4, user, 4, text=thought))
+        async with store.transaction(subject) as transaction:
+            state = transaction.state
+            thoughts = state.draft.fields.get("М", []) if state.draft else []
+            continued = (
+                len(thoughts) == 2
+                and thoughts[1].startswith("Наверное,")
+                and QUESTIONS["Э"] in chat.text
+            )
+        if "Показать карточку" in chat.buttons:
+            await diary.handle(
+                Event(5, user, chat.message_id, callback=chat.buttons["Показать карточку"])
+            )
+        await diary.handle(Event(6, user, 6, text=emotion_edit))
+        async with store.transaction(subject) as transaction:
+            state = transaction.state
+            edited = state.draft is not None and state.draft.fields.get("Э") == ["стыд", "обиду"]
+        LOG.info(
+            "Story smoke context: %s (isolated=%s, thoughts=%s, edit=%s)",
+            "PASS" if isolated and continued and edited else "FAIL",
+            isolated,
+            continued,
+            edited,
+        )
+    except StorageUnavailable:
+        LOG.warning("Story smoke context failed: storage unavailable")

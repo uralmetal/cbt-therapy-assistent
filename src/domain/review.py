@@ -27,4 +27,5 @@ class Clarification(BaseModel, extra="forbid", strict=True):
 class StoryExtraction(BaseModel, extra="forbid", strict=True):
     other_episode: bool
     values: list[QuotedValue] = Field(max_length=12)
+    observations: list[QuotedValue] = Field(default_factory=list, max_length=4)
     clarification: Clarification | None

@@ -1,6 +1,6 @@
 import re
 
-from src.application.review import clarification_text
+from src.application.review import clarification_text, emotion_edit_value, emotion_values
 from src.domain.dialogue import (
     FIELDS,
     QUESTIONS,
@@ -17,7 +17,7 @@ EDIT = re.compile(
 )
 
 
-def route_text(state, text, new_episode):
+def route_text(state, text, new_episode, *, story_review=False):
     command = text.casefold().strip(".!? ")
     draft = state.draft
     start = START.match(text)
@@ -46,6 +46,18 @@ def route_text(state, text, new_episode):
         if draft.next_field:
             draft.skip(draft.next_field)
         return None, None
+    if story_review and (value := emotion_edit_value(text)) is not None:
+        emotions = emotion_values(value, named_only=True)
+        if not emotions:
+            draft.edit_field = "Э"
+            draft.review = True
+            return None, "Э"
+        if not draft.put("Э", emotions):
+            return "Сократите список эмоций.", None
+        draft.observations.pop("Э", None)
+        draft.review = True
+        draft.edit_field = None
+        return None, None
     match = EDIT.fullmatch(text)
     if match:
         operation, field, value = match[1].casefold(), match[2].upper(), match[3]
@@ -63,6 +75,13 @@ def route_text(state, text, new_episode):
             values = [*values, value]
         else:
             values = [value]
+        if story_review and field == "Э" and operation != "удалить":
+            emotions = emotion_values(value, named_only=True)
+            if not emotions:
+                return "Перечислите названия эмоций или откройте «Правка Э».", None
+            values = (
+                [*draft.fields.get(field, []), *emotions] if operation == "добавить" else emotions
+            )
         if not draft.put(field, values):
             return "Сократите текст этого поля.", None
         draft.review = True
@@ -76,7 +95,16 @@ def route_text(state, text, new_episode):
         for field, value in fields.items():
             if clearly_ambiguous(value, field):
                 return QUESTIONS[field], None
-        if not apply_labeled(draft, fields):
+        values = {field: [value] for field, value in fields.items()}
+        if story_review and "Э" in fields:
+            emotions = emotion_values(fields["Э"])
+            if emotions:
+                values["Э"] = emotions
+            else:
+                values.pop("Э")
+                if len(fields["Э"]) <= 160:
+                    draft.observations["Э"] = fields["Э"]
+        if not apply_labeled(draft, values):
             return (
                 "Уточните, относится ли ситуация к текущему эпизоду, или выберите правку С.",
                 None,
@@ -86,6 +114,12 @@ def route_text(state, text, new_episode):
     field = draft.edit_field or (clarification.field if clarification else draft.next_field)
     if (draft.review and not (draft.edit_field or clarification)) or field is None:
         return "Выберите поле для правки или передайте размеченные поля.", None
+    if story_review and field == "Э" and (emotions := emotion_values(text, named_only=True)):
+        if not draft.put("Э", emotions):
+            return "Сократите список эмоций.", None
+        draft.observations.pop("Э", None)
+        draft.edit_field = None
+        return "Записано в поле «Эмоции» — " + " • ".join(emotions), None
     return None, field
 
 
@@ -133,7 +167,11 @@ def reply_for(state, notice=None, mode=None, *, free_text_review=False):
             actions.extend([("Подтвердить", "quote_yes"), ("Пропустить фрагмент", "quote_no")])
         elif question.field != "С":
             actions.append(("Пропустить", "skip"))
-        parts = [notice, draft.snapshot() if draft.fields else None, clarification_text(question)]
+        parts = [
+            notice,
+            draft.snapshot() if draft.fields else None,
+            clarification_text(question, draft.observations.get(question.field)),
+        ]
         return "\n\n".join(filter(None, dict.fromkeys(parts))), actions
     if draft.edit_field:
         if state.ordinary_input:
@@ -171,6 +209,8 @@ def reply_for(state, notice=None, mode=None, *, free_text_review=False):
     if field != "С":
         actions.append(("Пропустить", "skip"))
     question = QUESTIONS[field]
+    if observation := draft.observations.get(field):
+        question = f"Вы упомянули «{observation}». {question}"
     if notice == question:
         notice = None
     return "\n\n".join(filter(None, [notice, question])), actions
