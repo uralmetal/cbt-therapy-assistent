@@ -14,11 +14,13 @@ YES = {
 }
 NO = {"нет", "не надо", "не оформляй"}
 
-_QUOTATION = re.compile(r'«[^»]+»|“[^”]+”|"[^"]+"')
+_QUOTATION = re.compile(r'«[^»]+»|[„“][^“”]+[“”]|"[^"]+"')
 _REPORTED = re.compile(
-    r"\b(?:сказал[аи]?|написал[аи]?|ответил[аи]?|произн[её]с(?:ла|ли)?)\b",
+    r"\b(?:сказал[аи]?|написал[аи]?|ответил[аи]?|прошептал[аи]?|"
+    r"пробормотал[аи]?|воскликнул[аи]?|произн[её]с(?:ла|ли)?)\b",
     re.IGNORECASE,
 )
+_INDIRECT_SPEECH = re.compile(r"(?:\s*,?\s+что|\s*[:—–])\s*$", re.IGNORECASE)
 _SECTION = re.compile(
     r"(?<!\w)(?:(?P<s>с(?=\s*:)|(?:у меня произошла следующая )?ситуация|"
     r"случилась такая ситуация)|"
@@ -158,8 +160,9 @@ def thought_confirmation(text):
     quote = _THOUGHT_REITERATION.sub("", text).strip()
     if (
         not 0 < len(quote) <= 160
-        or not re.fullmatch(r"[^.!?;\n]+[.!]?", quote)
+        or not re.fullmatch(r"[^.!?:;\n]+[.!]?", quote)
         or _SECTION.search(quote)
+        or _REPORTED.search(quote)
         or _GENERIC_FEELING.fullmatch(quote.rstrip(".!"))
         or _is_emotional_sentence(quote)
         or emotion_values(quote, named_only=True)
@@ -170,33 +173,33 @@ def thought_confirmation(text):
 
 
 def _reported_thought(source, start, end):
-    if (reiteration := _THOUGHT_REITERATION.match(source)) and start == reiteration.end():
-        return False
     for quotation in _QUOTATION.finditer(source):
         if start < quotation.end() and end > quotation.start():
             before = source[max(0, quotation.start() - 70) : quotation.start()]
             clause = re.split(r"[.!?;»”]", before)[-1]
-            if _REPORTED.search(clause) and not re.search(
-                r"\bя подумал[аи]?\b", clause, re.IGNORECASE
+            own_thought = re.search(r"\bя подумал[аи]?\s*[:,—–-]\s*$", clause, re.IGNORECASE)
+            section = next(reversed(list(_SECTION.finditer(clause))), None)
+            own_label = section and section.lastgroup == "m" and not clause[section.end() :].strip()
+            if not (own_thought or own_label) and (
+                _REPORTED.search(clause) or re.search(r"\S\s*[:—–]\s*$", clause)
             ):
                 return True
+    if (reiteration := _THOUGHT_REITERATION.match(source)) and start == reiteration.end():
+        return False
     before = source[max(0, start - 100) : start]
-    return bool(
-        re.search(
-            r"\b(?:сказал[аи]?|написал[аи]?|ответил[аи]?)(?:\s*,?\s+что|\s*[:—])\s*$",
-            before,
-            re.IGNORECASE,
-        )
+    return any(
+        _INDIRECT_SPEECH.fullmatch(before[verb.end() :]) for verb in _REPORTED.finditer(before)
     )
 
 
-def _section_for(span, sections):
+def _section_for(start, end, sections):
+    """Return the active heading, or an empty string when the excerpt crosses a heading."""
     matching = None
     for section in sections:
-        if section.start() >= span.end:
+        if section.start() >= end:
             break
-        if span.start < section.end():
-            return None
+        if start < section.end():
+            return ""
         matching = _SECTION_FIELDS[section.lastgroup]
     return matching
 
@@ -212,7 +215,7 @@ def _is_emotional_sentence(quote):
     )
 
 
-def _thought_values(source, spans, *, complete):
+def _thought_values(source, spans, sections, *, complete):
     thoughts = []
     for span in spans:
         lead = _THOUGHT_QUALIFIER.search(source[: span.start])
@@ -224,6 +227,7 @@ def _thought_values(source, spans, *, complete):
             sentence = match.group().strip()
             if (
                 _THOUGHT_SENTENCE.match(sentence)
+                and _section_for(match.start(), match.end(), sections) in {None, "М"}
                 and not clearly_ambiguous(sentence, "М")
                 and not _reported_thought(source, match.start(), match.end())
                 and not any(text.strip() in sentence for _, text in thoughts)
@@ -260,7 +264,9 @@ def apply_story(draft, source, result, field, *, edit):
             if value.field == primary:
                 rejected = primary
             continue
-        section = _section_for(span, sections)
+        section = _section_for(span.start, span.end, sections)
+        if section is not None and section != value.field:
+            continue
         if value.field == "М" and _is_emotional_sentence(span.quote):
             if section == "М" and not edit:
                 emotion_correction = span.quote
@@ -284,7 +290,7 @@ def apply_story(draft, source, result, field, *, edit):
 
     for target, spans in values.items():
         if target == "М":
-            extracts = _thought_values(source, spans, complete=field == "М")
+            extracts = _thought_values(source, spans, sections, complete=field == "М")
         elif target == "Э":
             extracts = [emotion for span in spans for emotion in emotion_values(span.quote)]
         else:
@@ -311,7 +317,7 @@ def apply_story(draft, source, result, field, *, edit):
         and _is_emotional_sentence(question.quote)
     ):
         span = next(_quote_spans(source, question), None)
-        if span and _section_for(span, sections) == "М" and not edit:
+        if span and _section_for(span.start, span.end, sections) == "М" and not edit:
             emotion_correction = question.quote
         question = None
     if emotion_correction:
@@ -329,6 +335,10 @@ def apply_story(draft, source, result, field, *, edit):
             or span is None
             or len(question.quote) > 160
             or _overlaps(span, occupied)
+            or (
+                not emotion_correction
+                and _section_for(span.start, span.end, sections) not in {None, question.field}
+            )
             or question.quote in updated.fields.get(question.field, [])
             or (
                 question.field == "Э"

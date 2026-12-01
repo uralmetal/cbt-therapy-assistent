@@ -310,10 +310,15 @@ def prompt_reply(state, notice):
         else:
             text = clarification_text(state.clarification)
         actions[:0] = [("Подтвердить", "quote_yes"), ("Пропустить фрагмент", "quote_no")]
-    elif draft.dialogue_question:
+    elif draft.dialogue_question and draft.dialogue_question_verified:
         text = draft.dialogue_question
     elif draft.fields and draft.next_field:
-        draft.dialogue_field = draft.next_field
+        if (
+            draft.dialogue_field not in FIELDS
+            or draft.dialogue_field in draft.fields
+            or draft.dialogue_field in draft.skipped
+        ):
+            draft.dialogue_field = draft.next_field
         text = QUESTIONS[draft.dialogue_field]
     else:
         text = "Какую ситуацию вы хотите разобрать? Можно рассказать всё одним сообщением."

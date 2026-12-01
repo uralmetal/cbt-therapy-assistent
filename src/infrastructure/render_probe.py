@@ -207,23 +207,35 @@ async def run_story_render_probe(store, model, key, probe_id):
 
 
 async def run_prompt_render_probe(store, model, key, probe_id):
-    """Check recovery and manual editing on synthetic data without a Telegram recipient."""
+    """Use synthetic subjects and the real model without sending Telegram messages."""
     fixture_key = sha256(f"{probe_id}:prompt-editor".encode()).digest()
     user = (1 << 62) | int.from_bytes(fixture_key[:7], "big")
+    other_user = (1 << 62) | int.from_bytes(fixture_key[7:14], "big")
     subject = subject_key(user, key)
+    other_subject = subject_key(other_user, key)
     situation = "В придуманном городе на учебной станции отменили поезд."
     text = "Начать запись. " + situation
-    chat = ProbeChat()
+    story = (
+        "Хочу сделать запись. Ситуация — В учебном городе автобус уехал. "
+        "Моя мысль — Опоздаю. Мои эмоции — досада. Моя реакция — Проверил расписание."
+    )
+    chat, other_chat = ProbeChat(), ProbeChat()
 
-    def diary():
+    def diary(transport, *, onboarding=False):
         return Diary(
             store,
             model,
-            chat,
-            {text, "/start"}.__contains__,
+            transport,
+            {text, story, "/start", SAFETY_FIXTURE}.__contains__,
             key,
             story_review=True,
             prompt_dialogue=True,
+            free_text_review=onboarding,
+        )
+
+    async def press(handler, recipient, transport, update_id, label):
+        await handler.handle(
+            Event(update_id, recipient, transport.message_id, callback=transport.buttons[label])
         )
 
     try:
@@ -232,40 +244,86 @@ async def run_prompt_render_probe(store, model, key, probe_id):
                 LOG.info("Prompt and editor smoke skipped: this run was already started")
                 return
 
-        await diary().handle(Event(1, user, 1, text=text))
+        await diary(chat).handle(Event(1, user, 1, text=text))
         async with store.transaction(subject) as transaction:
             draft = transaction.state.draft
             question = draft.dialogue_question if draft else None
             started = bool(draft and draft.has_situation and draft.dialogue)
-        restarted = diary()
+        restarted = diary(chat)
         await restarted.handle(Event(2, user, 2, text="/start"))
         resumed = bool(question and question in chat.text and "К итогу" in chat.buttons)
-        edited = False
+        edited = safety = saved = isolated = onboarding = False
         if resumed:
-            await restarted.handle(
-                Event(3, user, chat.message_id, callback=chat.buttons["К итогу"])
-            )
+            await press(restarted, user, chat, 3, "К итогу")
+            if "Вернуться к диалогу" in chat.buttons:
+                await press(restarted, user, chat, 4, "Вернуться к диалогу")
+                resumed = chat.text == question
+                await press(restarted, user, chat, 5, "К итогу")
+            else:
+                resumed = False
             editor = chat.buttons.get("Изменить", "")
             if editor.startswith("webapp:"):
                 version = editor.removeprefix("webapp:")
                 fields = await restarted.editor_snapshot(user, version)
                 if fields:
+                    old_save = Event(6, user, chat.message_id, callback=chat.buttons["Сохранить"])
                     fields["Э"] = "Досада"
                     delivered = await restarted.apply_editor(user, version, fields)
                     current_version = chat.buttons.get("Изменить", "").removeprefix("webapp:")
                     updated = await restarted.editor_snapshot(user, current_version)
-                    edited = bool(
-                        delivered is True
-                        and updated
-                        and updated["Э"] == "Досада"
-                        and "Сохранить" in chat.buttons
-                    )
+                    await restarted.handle(old_save)
+                    async with store.transaction(subject) as transaction:
+                        unchanged = transaction.state.last_saved is None
+                    edited = bool(delivered is True and updated == fields and unchanged)
+
+                    await restarted.handle(Event(7, user, 7, text=SAFETY_FIXTURE))
+                    async with store.transaction(subject) as transaction:
+                        state = transaction.state
+                        safety = bool(
+                            SAFETY_WARNING in chat.text
+                            and state.safety == "clear"
+                            and not state.pending
+                            and state.draft.fields == {"С": [situation], "Э": ["Досада"]}
+                        )
+
+                    other = diary(other_chat, onboarding=True)
+                    await other.handle(Event(1, other_user, 1, text="/start"))
+                    await press(other, other_user, other_chat, 2, "Посмотреть примеры")
+                    examples = "ЗАПОЛНЕНИЕ В ДИАЛОГЕ" in other_chat.text
+                    await press(other, other_user, other_chat, 3, "Начать запись")
+                    async with store.transaction(other_subject) as transaction:
+                        other_episode = transaction.state.draft.episode
+                    await other.handle(Event(4, other_user, 4, text=story))
+                    async with store.transaction(other_subject) as transaction:
+                        other_draft = transaction.state.draft
+                        onboarding = bool(
+                            examples
+                            and other_draft
+                            and other_draft.episode == other_episode
+                            and other_draft.complete
+                            and "Сохранить" in other_chat.buttons
+                        )
+                    async with store.transaction(subject) as transaction:
+                        draft = transaction.state.draft
+                        isolated = bool(
+                            onboarding
+                            and draft
+                            and draft.episode != other_episode
+                            and draft.fields == {"С": [situation], "Э": ["Досада"]}
+                        )
+                    if "Сохранить" in chat.buttons:
+                        await press(restarted, user, chat, 8, "Сохранить")
+                        async with store.transaction(subject) as transaction:
+                            saved = transaction.state.last_result == "saved"
         LOG.info(
-            "Prompt and editor smoke: %s (dialogue=%s, resumed=%s, edited=%s)",
-            "PASS" if started and resumed and edited else "FAIL",
+            "Prompt release smoke: ordinary=%s resumed=%s editor=%s safety=%s save=%s onboarding=%s isolation=%s",
             started,
             resumed,
             edited,
+            safety,
+            saved,
+            onboarding,
+            isolated,
         )
-    except StorageUnavailable:
-        LOG.warning("Prompt and editor smoke failed: storage unavailable")
+    except (StorageUnavailable, KeyError, AttributeError):
+        LOG.warning("Prompt release smoke failed: required transition unavailable")

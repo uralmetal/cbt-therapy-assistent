@@ -40,6 +40,19 @@ START = re.compile(
     r")(?:\s+в свободном формате)?(?=$|[\s.!:,])",
     re.IGNORECASE,
 )
+_ROUTED_START = re.compile(
+    r"(?:(?:привет|здравствуйте|добрый (?:день|вечер))\s*[,!.]?\s*)?"
+    r"(?:(?:я\s+)?(?:хочу|хотел[аи]? бы)|давайте|можно|помогите)\s+"
+    r"(?:разобрать|записать|оформить|зафиксировать)\s+"
+    r"(?:[а-яё-]+\s+){0,3}(?:ситуацию|эпизод|событие|запись|карточку)"
+    r"(?:\s+в\s+(?:дневнике|смэр))?",
+    re.IGNORECASE,
+)
+
+
+def verified_start_prefix(prefix: str) -> bool:
+    request = prefix.strip(" .,:;!?—–-")
+    return bool(START.fullmatch(request) or _ROUTED_START.fullmatch(request))
 
 
 class DialogueTurn(BaseModel):
@@ -58,6 +71,7 @@ class Draft(BaseModel):
     edit_field: SmerField | None = None
     dialogue: list[DialogueTurn] = Field(default_factory=list)
     dialogue_question: str | None = None
+    dialogue_question_verified: bool = False
     dialogue_field: SmerField | None = None
 
     @property

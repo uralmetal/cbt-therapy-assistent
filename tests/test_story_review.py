@@ -1,6 +1,8 @@
 import asyncio
 from unittest.mock import AsyncMock
 
+import pytest
+
 from src.domain.review import Clarification, QuotedValue, StartIntent, StoryExtraction
 
 SITUATION = "На станции отменили поезд."
@@ -230,3 +232,24 @@ async def test_emotion_list_keeps_short_user_qualifier(session):
     await session.say(f"Начать запись. С: {SITUATION} Э: чувство злости на себя, вины.")
     assert session.state().draft.fields["Э"] == ["злости на себя", "вины"]
     session.model.extract_story.assert_not_awaited()
+
+
+@pytest.mark.parametrize("prefix", ["", "На станции отменили поезд."])
+@pytest.mark.parametrize("confirmation", ["Оформить", "Отмена"])
+async def test_unverified_router_start_requires_confirmation(session, prefix, confirmation):
+    enable_review(session)
+    source = "На станции отменили поезд. " + STORY
+    session.model.route_start.return_value = StartIntent(kind="start", prefix=prefix)
+    await session.say(source)
+    assert session.state().draft is None
+    assert session.state().proposed_start
+    stale = session.callback("Оформить")
+    await session.press(confirmation)
+    if confirmation == "Оформить":
+        session.model.extract_story.assert_awaited_once_with(source, None, None, edit=False)
+        assert session.state().draft.fields == FIELDS
+    else:
+        session.model.extract_story.assert_not_awaited()
+        assert session.state().draft is None
+    await session.diary.handle(stale)
+    assert session.model.extract_story.await_count == (confirmation == "Оформить")

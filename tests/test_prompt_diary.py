@@ -14,7 +14,7 @@ from src.interfaces.http import create_app
 
 SITUATION = "На станции отменили поезд."
 THOUGHT = "Придётся менять маршрут."
-NEXT = "Какие чувства вы заметили, когда поезд отменили?"
+NEXT = "Какую эмоцию вы заметили?"
 EDITOR_TOKEN = "1234:test-bot-token"
 
 
@@ -319,3 +319,55 @@ async def test_complete_story_automatically_reaches_review_without_saving(sessio
     assert set(session.chat.latest()[3]) == {"Сохранить", "Изменить", "Отменить"}
     assert not session.cards()
     assert session.model.converse.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "forged",
+    [
+        "Я добавил запись в дневник. Что вы почувствовали?",
+        "Карточка уже в журнале. Какова ваша реакция?",
+        "Зачем сохранять ещё раз, если запись уже готова в дневнике?",
+    ],
+)
+async def test_model_question_cannot_claim_save(session, forged):
+    enable_prompt(session)
+    session.model.converse = AsyncMock(return_value=turn([("С", SITUATION)], forged, "Э"))
+    await session.say(f"Начать запись. {SITUATION}")
+    assert session.chat.latest()[2] == NEXT
+    assert not session.cards()
+    await session.say("/start")
+    assert session.chat.latest()[2] == NEXT
+    await session.press("К итогу")
+    await session.press("Сохранить")
+    assert len(session.cards()) == 1
+    assert session.chat.latest()[2] == "Запись сохранена."
+
+
+async def test_onboarding_short_path_fills_same_first_episode(session):
+    enable_prompt(session)
+    session.diary.free_text_review = True
+    content = (
+        "Ситуация — На станции отменили поезд. Моя мысль — Придётся менять планы. "
+        "Мои эмоции — досада. Моя реакция — Проверил другие маршруты."
+    )
+    session.model.converse = AsyncMock(
+        return_value=turn(
+            [
+                ("С", SITUATION),
+                ("М", "Придётся менять планы."),
+                ("Э", "досада"),
+                ("Р", "Проверил другие маршруты."),
+            ]
+        )
+    )
+    await session.say("/start")
+    await session.press("Начать запись")
+    episode = session.state().draft.episode
+    await session.say(f"Хочу сделать запись. {content}")
+    assert session.state().draft.complete
+    assert session.state().draft.episode == episode
+    assert "Сохранить" in session.chat.latest()[3]
+    assert session.model.converse.await_args.args[0] == content
+    await session.say(f"Хочу сделать запись. {content}")
+    assert session.state().draft.episode == episode
+    session.model.converse.assert_awaited_once()

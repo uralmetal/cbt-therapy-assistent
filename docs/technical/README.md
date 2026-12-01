@@ -6,3 +6,4 @@
 - [Доказательства приёмки](mvp-acceptance.md)
 - [Отчёт поставки](delivery-report.md)
 - [Исторический API Prototype](api-prototype.md)
+- [Обработка независимого ревью](review-remediation.md)

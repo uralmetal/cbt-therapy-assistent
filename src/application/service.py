@@ -1,4 +1,3 @@
-import re
 import time
 from dataclasses import dataclass, replace
 from secrets import token_urlsafe
@@ -22,6 +21,7 @@ from src.domain.dialogue import (
     Draft,
     checked_spans,
     clearly_ambiguous,
+    verified_start_prefix,
 )
 from src.domain.events import Event, subject_key
 from src.domain.state import Claim, IncomingText, Presentation, SaveIntent
@@ -120,7 +120,6 @@ class Diary:
         checked_attempt = None
         checked_buttons = [("К текущему состоянию", "view_current")]
         explicit_retry = False
-        status_requested = False
         notice = mode = rejection = None
         digest = event.digest(self.fingerprint_key)
         async with self._transaction(user) as tx:
@@ -159,6 +158,14 @@ class Diary:
                 and state.safety == "clear"
             ):
                 pass
+            elif (
+                event.text == "/status"
+                and event.supported
+                and (state.halted or self.admit(event.text) or self.free_text_review)
+            ):
+                if conflict:
+                    return
+                notice = self._status_notice(state)
             elif event.text is not None and not state.halted:
                 if not event.supported:
                     rejection = "Отправьте обычное текстовое сообщение до 2000 символов."
@@ -174,10 +181,8 @@ class Diary:
                     state.generation += 1
                     state.presentation = None
                     state.ordinary_claim = None
-                    status_requested = event.text == "/status"
                     only = (
-                        status_requested
-                        or state.safety != "clear"
+                        state.safety != "clear"
                         or state.saving is not None
                         or state.ordinary_input is not None
                         or conflict
@@ -204,12 +209,16 @@ class Diary:
                         if item.safety == "unknown":
                             item.safety = "queued"
                 elif action == "status":
-                    await self._reconcile(tx)
                     notice = self._status_notice(state)
                 elif action and action.startswith("check:"):
                     token = action.removeprefix("check:")
-                    if state.saving and state.saving.token == token:
-                        await self._reconcile(tx)
+                    if (intent := state.saving) and intent.token == token:
+                        if intent.uncertain or (
+                            intent.deadline is not None and self.clock() >= intent.deadline
+                        ):
+                            await self._reconcile(tx)
+                        elif intent.deadline is None:
+                            intent.deadline = self.clock() + LEASE_SECONDS
                     outcome = await tx.save_status(token)
                     checked_attempt = {
                         "saved": "Проверенная запись сохранена.",
@@ -241,10 +250,6 @@ class Diary:
             await self._send(user, text, [("Проверить запись", "status")])
             return
         await self._run_safety(user)
-        if status_requested:
-            async with self._transaction(user) as tx:
-                await self._reconcile(tx)
-                notice = self._status_notice(tx.state)
         if run_input and self.story_review:
             run_input, notice = await self._route_start(user, run_input, notice, explicit_retry)
         if run_input:
@@ -481,6 +486,7 @@ class Diary:
             and draft.edit_field is None
         ):
             intent = SaveIntent(
+                deadline=self.clock() + LEASE_SECONDS,
                 attempt_id=f"{draft.episode}:{draft.version}",
                 token=token_urlsafe(16),
                 episode=draft.episode,
@@ -631,16 +637,23 @@ class Diary:
                 return None, None
             if intent is None:
                 return None, self._retry_notice()
-            if intent.kind == "start":
-                if intent.prefix and not current.text.startswith(intent.prefix):
-                    return None, self._retry_notice()
+            if (
+                intent.kind == "start"
+                and current.text.startswith(intent.prefix)
+                and verified_start_prefix(intent.prefix)
+                and (
+                    len(intent.prefix) == len(current.text)
+                    or intent.prefix[-1] in " .,:;!?—–-\n\t"
+                    or current.text[len(intent.prefix)] in " .,:;!?—–-\n\t"
+                )
+            ):
                 current.content_start = len(intent.prefix)
                 self._open_story(state, current)
                 if not current.text[current.content_start :].strip(" .,:;!?—–-"):
                     self._finish_text(state, input_id)
                     return None, None
                 return input_id, None
-            if intent.kind == "suggest":
+            if intent.kind in {"suggest", "start"}:
                 state.ordinary_input = None
                 state.proposed_start = input_id
                 return None, None
@@ -715,11 +728,12 @@ class Diary:
                     return "Начните запись кнопкой «Новая запись».", None
                 self._open_story(state, item)
                 draft = state.draft
+            if start:
+                if draft.fields or draft.dialogue or draft.review or draft.dialogue_question:
+                    self._finish_text(state, input_id)
+                    return "Сначала сохраните или отмените текущую запись.", None
                 text = text[start.end() :].lstrip(" .,:;!?—–-")
                 item.content_start = len(item.text) - len(text)
-            elif start:
-                self._finish_text(state, input_id)
-                return "Сначала сохраните или отмените текущую запись.", None
 
             if not text:
                 self._finish_text(state, input_id)
@@ -769,6 +783,7 @@ class Diary:
                 if current.fields:
                     return "Для другой ситуации сначала завершите текущую запись.", None
                 current.dialogue_question = "Какое из этих событий хотите разобрать?"
+                current.dialogue_question_verified = True
                 current.dialogue_field = "С"
                 return None, None
 
@@ -803,28 +818,16 @@ class Diary:
                 )
             else:
                 selected = result.question_field
-                proposed = (result.question or "").strip()
-                if (
-                    selected not in missing
-                    or proposed.count("?") != 1
-                    or not proposed.endswith("?")
-                    or re.search(
-                        r"\b(?:сохран[её]н\w*|отмен[её]н\w*|записана в дневник)\b",
-                        proposed,
-                        re.IGNORECASE,
-                    )
-                ):
+                if selected not in missing:
                     selected = (
                         clarification.field
                         if clarification and clarification.field in missing
                         else updated.next_field
                     )
-                    proposed = QUESTIONS[selected]
-                    if observation := updated.observations.get(selected):
-                        proposed = f"Вы упомянули «{observation}». {proposed}"
                 updated.dialogue_field = selected
-                updated.dialogue_question = proposed
+                updated.dialogue_question = QUESTIONS[selected]
 
+            updated.dialogue_question_verified = True
             updated.dialogue = [
                 *current.dialogue[-11:],
                 DialogueTurn(user=text, question=updated.dialogue_question),
@@ -1066,9 +1069,10 @@ class Diary:
             )
             for label, action in output.actions
         ]
+        message_id = await self._send(user, output.text, buttons)
         async with self._transaction(user) as tx:
             shown = tx.state.presentation
             if shown and shown.token == output.token:
-                shown.message_id = await self._send(user, output.text, buttons)
+                shown.message_id = message_id
                 if tx.state.safety_notice == output.safety_notice:
                     tx.state.safety_notice = None

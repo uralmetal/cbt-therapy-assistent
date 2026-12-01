@@ -12,7 +12,7 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from src.application.ports import StorageUnavailable
 from src.domain.state import Claim, IncomingText
-from src.infrastructure.postgres import PostgresStore, migrate
+from src.infrastructure.postgres import PostgresStore, migrate, verify_schema
 from src.infrastructure.providers import Gemini
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
@@ -33,9 +33,10 @@ async def postgres(request, tmp_path):
         dsn = make_conninfo(raw, dbname=name)
         try:
             migrations = MIGRATIONS
-            if getattr(request, "param", None) == "0001":
-                initial = MIGRATIONS / "0001_initial.sql"
-                (tmp_path / initial.name).write_bytes(initial.read_bytes())
+            if target := getattr(request, "param", None):
+                for script in MIGRATIONS.glob("*.sql"):
+                    if script.name[:4] <= target:
+                        (tmp_path / script.name).write_bytes(script.read_bytes())
                 migrations = tmp_path
             await migrate(dsn, migrations)
             await migrate(dsn, migrations)
@@ -422,7 +423,7 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
     from src.domain.review import DialogueExtraction, QuotedValue
 
     situation = "На станции отменили поезд."
-    question = "Какие чувства вы заметили на станции?"
+    question = "Какую эмоцию вы заметили?"
     session.model.converse = AsyncMock(
         return_value=DialogueExtraction(
             other_episode=False,
@@ -472,3 +473,217 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
         session.model.converse.assert_awaited_once()
     finally:
         await second.close()
+
+
+@pytest.mark.parametrize(
+    ("reply", "quote", "expected"),
+    [
+        ("Коллега прошептал: «Опоздаю». Я ничего не подумал.", "Опоздаю", None),
+        ("Моя реакция — Проверил расписание", "Проверил расписание", None),
+        ("Я подумал: «Опоздаю».", "Опоздаю", "Опоздаю"),
+    ],
+)
+async def test_pg_saved_thought_requires_ownership_and_consistent_label(
+    session, postgres, reply, quote, expected
+):
+    from unittest.mock import AsyncMock
+
+    from src.domain.review import DialogueExtraction, QuotedValue
+
+    situation = "На станции отменили поезд."
+    session.model.converse = AsyncMock(
+        side_effect=[
+            DialogueExtraction(
+                other_episode=False,
+                values=[QuotedValue(field="С", quote=situation)],
+                clarification=None,
+                question=None,
+                question_field="М",
+            ),
+            DialogueExtraction(
+                other_episode=False,
+                values=[QuotedValue(field="М", quote=quote)],
+                clarification=None,
+                question=None,
+                question_field="Э",
+            ),
+        ]
+    )
+    store = PostgresStore(postgres, 60, 1000)
+    await store.open()
+    session.store = store
+    session.restart()
+    session.diary.story_review = session.diary.prompt_dialogue = True
+    try:
+        await session.say(f"Начать запись. {situation}")
+        await session.say(reply)
+        assert "Подтвердить" not in session.chat.latest()[3]
+        await session.press("К итогу")
+        await session.press("Сохранить")
+        async with store.transaction(session.subject(1)) as tx:
+            cursor = await tx.connection.execute("SELECT fields FROM cbt.card")
+            (fields,) = await cursor.fetchone()
+        assert fields.get("М") == ([expected] if expected else None)
+        assert fields["С"] == [situation]
+    finally:
+        await store.close()
+
+
+@pytest.mark.parametrize("expire", [False, True])
+async def test_pg_status_can_reconcile_only_expired_matching_save(
+    session, postgres, monkeypatch, expire
+):
+    store = PostgresStore(postgres, 60, 1000)
+    await store.open()
+    session.store = store
+    session.restart()
+    arrived, release = asyncio.Event(), asyncio.Event()
+    real_commit = session.diary._commit_save
+
+    async def delayed_commit(user, intent):
+        arrived.set()
+        await release.wait()
+        await real_commit(user, intent)
+
+    monkeypatch.setattr(session.diary, "_commit_save", delayed_commit)
+    try:
+        await session.say("/start")
+        old_status = session.callback("Статус")
+        await session.say("Начать запись. С: На станции отменили поезд.")
+        await session.press("Показать карточку")
+        worker = asyncio.create_task(session.press("Сохранить"))
+        try:
+            await asyncio.wait_for(arrived.wait(), 2)
+            async with store.transaction(session.subject(1)) as tx:
+                intent = tx.state.saving
+            await session.diary.handle(old_status)
+            await session.say("/status")
+            if expire:
+                session.now += 31
+            await session.press("Проверить запись")
+            async with store.transaction(session.subject(1)) as tx:
+                assert tx.state.saving == (None if expire else intent)
+                assert await tx.save_status(intent.token) == ("failed" if expire else "pending")
+        finally:
+            release.set()
+            await worker
+        async with store.transaction(session.subject(1)) as tx:
+            cursor = await tx.connection.execute("SELECT count(*) FROM cbt.card")
+            assert await cursor.fetchone() == (0 if expire else 1,)
+            assert await tx.save_status(intent.token) == ("failed" if expire else "saved")
+    finally:
+        await store.close()
+
+
+async def test_pg_delayed_delivery_leaves_subject_unlocked_and_cannot_rebind(
+    session, postgres, monkeypatch
+):
+    store = PostgresStore(postgres, 60, 1000)
+    await store.open()
+    session.store = store
+    session.restart()
+    arrived, release = asyncio.Event(), asyncio.Event()
+    real_send = session.chat.send
+
+    async def delayed_send(user, text, buttons):
+        if not arrived.is_set():
+            arrived.set()
+            await release.wait()
+        return await real_send(user, text, buttons)
+
+    monkeypatch.setattr(session.chat, "send", delayed_send)
+    try:
+        old_display = asyncio.create_task(
+            session.say("Начать запись. С: Поезд отменили. М: Опоздаю. Э: Досада. Р: Сел.")
+        )
+        try:
+            await asyncio.wait_for(arrived.wait(), 2)
+            await asyncio.wait_for(session.say("/status"), 2)
+            current_save = session.callback("Сохранить")
+        finally:
+            release.set()
+            await old_display
+        async with store.transaction(session.subject(1)) as tx:
+            assert tx.state.presentation.message_id == current_save.message_id
+        stale_save = session.callback("Сохранить")
+        await session.diary.handle(stale_save)
+        async with store.transaction(session.subject(1)) as tx:
+            assert tx.state.saving is None
+            cursor = await tx.connection.execute("SELECT count(*) FROM cbt.card")
+            assert await cursor.fetchone() == (0,)
+        await session.press("Сохранить")
+        async with store.transaction(session.subject(1)) as tx:
+            cursor = await tx.connection.execute("SELECT count(*) FROM cbt.card")
+            assert await cursor.fetchone() == (1,)
+    finally:
+        await store.close()
+
+
+@pytest.mark.parametrize("postgres", ["0003"], indirect=True)
+async def test_release_schema_check_distinguishes_compatible_schema_and_digest(postgres):
+    store = PostgresStore(postgres, 60, 1000)
+    await store.open()
+    try:
+        assert await store.ready()
+        with pytest.raises(ValueError, match="installed migrations"):
+            await verify_schema(postgres, MIGRATIONS)
+        await migrate(postgres, MIGRATIONS)
+        assert await verify_schema(postgres, MIGRATIONS) == ("0001", "0002", "0003", "0004")
+        async with await psycopg.AsyncConnection.connect(postgres) as connection:
+            await connection.execute(
+                "UPDATE cbt.schema_migration SET digest = 'fixture' WHERE version = '0004'"
+            )
+        with pytest.raises(ValueError, match="installed migrations"):
+            await verify_schema(postgres, MIGRATIONS)
+    finally:
+        await store.close()
+
+
+async def test_release_probe_checks_live_path_contract(postgres, session, caplog):
+    import logging
+    from unittest.mock import AsyncMock
+
+    from src.domain.review import DialogueExtraction, QuotedValue
+    from src.infrastructure.render_probe import SAFETY_FIXTURE, run_prompt_render_probe
+
+    session.model.safety_results[SAFETY_FIXTURE] = True
+    session.model.converse = AsyncMock(
+        side_effect=[
+            DialogueExtraction(
+                other_episode=False,
+                values=[
+                    QuotedValue(
+                        field="С", quote="В придуманном городе на учебной станции отменили поезд."
+                    )
+                ],
+                clarification=None,
+                question=None,
+                question_field="М",
+            ),
+            DialogueExtraction(
+                other_episode=False,
+                values=[
+                    QuotedValue(field="С", quote="В учебном городе автобус уехал."),
+                    QuotedValue(field="М", quote="Опоздаю."),
+                    QuotedValue(field="Э", quote="досада"),
+                    QuotedValue(field="Р", quote="Проверил расписание."),
+                ],
+                clarification=None,
+                question=None,
+                question_field=None,
+            ),
+        ]
+    )
+    store = PostgresStore(postgres, 60, 1000)
+    await store.open()
+    try:
+        with caplog.at_level(logging.INFO, logger="uvicorn.error"):
+            await run_prompt_render_probe(store, session.model, b"test-key", "fixture")
+        assert (
+            "ordinary=True resumed=True editor=True safety=True save=True onboarding=True isolation=True"
+            in caplog.text
+        )
+        assert SAFETY_FIXTURE in session.model.safety_seen
+        assert session.model.converse.await_count == 2
+    finally:
+        await store.close()

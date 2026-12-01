@@ -39,6 +39,7 @@ class Presentation(BaseModel):
 
 class SaveIntent(BaseModel):
     uncertain: bool = False
+    deadline: float | None = None
     attempt_id: str
     token: str
     episode: str
