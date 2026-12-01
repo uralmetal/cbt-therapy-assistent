@@ -289,6 +289,9 @@ class Diary:
                 values = [value.strip() for value in fields[field].splitlines() if value.strip()]
                 if not updated.put(field, values, manual=True):
                     raise ValueError("editor field is too long")
+            paused = state.paused_clarification
+            if paused and updated.fields.get(paused.field) != draft.fields.get(paused.field):
+                state.paused_clarification = None
             state.draft = updated
             state.clarification = None
             state.presentation = None
@@ -397,6 +400,14 @@ class Diary:
             not self.prompt_dialogue or not state.ordinary_input
         ):
             self._open_review(state)
+        if (
+            action == "resume_dialogue"
+            and self.prompt_dialogue
+            and draft.review
+            and not draft.complete
+            and not state.ordinary_input
+        ):
+            self._resume_dialogue(state, draft)
         if self.prompt_dialogue and action and action.startswith(("edit_", "accept_", "keep_")):
             return None, None, None, None
         if action == "skip" and draft.next_field:
@@ -408,6 +419,7 @@ class Diary:
             state.draft = None
             state.last_result = "cancelled"
             state.clarification = None
+            state.paused_clarification = None
             state.pending.clear()
             state.ordinary_claim = state.ordinary_input = None
         if action.startswith(("edit_", "accept_", "keep_")):
@@ -624,11 +636,27 @@ class Diary:
         return "Не удалось обработать реплику. Повторите обработку или откажитесь от неё."
 
     def _open_review(self, state):
-        state.draft.review = True
-        state.draft.edit_field = None
+        draft = state.draft
         if self.prompt_dialogue:
+            if not draft.review:
+                state.paused_clarification = state.clarification
             state.clarification = None
-            state.draft.conflicts.clear()
+            draft.conflicts.clear()
+        draft.review = True
+        draft.edit_field = None
+
+    def _resume_dialogue(self, state, draft):
+        draft.review = False
+        clarification = state.paused_clarification
+        state.paused_clarification = None
+        if draft.next_field is None:
+            draft.skipped.clear()
+        if clarification:
+            state.clarification = clarification
+            draft.dialogue_field = clarification.field
+        elif draft.dialogue_field in draft.fields or draft.dialogue_field in draft.skipped:
+            draft.dialogue_question = None
+            draft.dialogue_field = draft.next_field
 
     def _resolve_quote(self, state, accepted):
         draft = state.draft
@@ -915,6 +943,7 @@ class Diary:
             state.last_result = "saved"
             state.draft = state.saving = state.presentation = None
             state.clarification = None
+            state.paused_clarification = None
 
     async def _show(self, user, notice, mode):
         async with self._transaction(user) as tx:

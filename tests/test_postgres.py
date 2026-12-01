@@ -440,6 +440,7 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
     try:
         await session.say(f"Начать запись. {situation}")
         assert question in session.chat.latest()[2]
+        await session.press("К итогу")
     finally:
         await first.close()
 
@@ -450,6 +451,7 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
     session.diary.story_review = session.diary.prompt_dialogue = True
     try:
         await session.say("/start")
+        await session.press("Вернуться к диалогу")
         assert question in session.chat.latest()[2]
         async with second.transaction(session.subject(1)) as tx:
             assert tx.state.draft.dialogue[0].user == situation

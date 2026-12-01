@@ -54,6 +54,7 @@ class Subject(BaseModel):
     draft: Draft | None = None
     proposed_start: str | None = None
     clarification: Clarification | None = None
+    paused_clarification: Clarification | None = None
     safety_claim: Claim | None = None
     safety_input: str | None = None
     safety_notice: Literal["threat", "unavailable", "quota"] | None = None

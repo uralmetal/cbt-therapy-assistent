@@ -237,10 +237,12 @@ def prompt_reply(state, notice):
     draft = state.draft
     if draft.review:
         actions = [("Изменить", "editor"), ("Отменить", "cancel")]
+        if not draft.complete and not state.ordinary_input:
+            actions.insert(1, ("Вернуться к диалогу", "resume_dialogue"))
         if draft.has_situation and not draft.conflicts and not state.clarification:
             actions.insert(0, ("Сохранить", "save"))
         else:
-            notice = "Укажите ситуацию в редакторе, чтобы сохранить карточку."
+            notice = "Добавьте ситуацию, чтобы сохранить карточку."
         return "\n\n".join(filter(None, [notice, card_preview(draft)])), actions
 
     actions = [("Отменить запись", "cancel")]

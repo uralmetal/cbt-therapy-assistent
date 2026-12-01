@@ -68,6 +68,10 @@ class Draft(BaseModel):
         )
 
     @property
+    def complete(self) -> bool:
+        return all(self.fields.get(field) for field in FIELDS)
+
+    @property
     def has_situation(self) -> bool:
         return any(
             value.strip() and not clearly_ambiguous(value, "С")

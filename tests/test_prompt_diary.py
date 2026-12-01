@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 import httpx
 
 from src.application.ports import ProviderUnavailable
-from src.domain.review import DialogueExtraction, QuotedValue
+from src.domain.review import Clarification, DialogueExtraction, QuotedValue
 from src.infrastructure.providers import Telegram
 from src.interfaces.http import create_app
 
@@ -17,11 +17,11 @@ NEXT = "Какие чувства вы заметили, когда поезд �
 EDITOR_TOKEN = "1234:test-bot-token"
 
 
-def turn(values=(), question=None, field=None):
+def turn(values=(), question=None, field=None, *, clarification=None):
     return DialogueExtraction(
         other_episode=False,
         values=[QuotedValue(field=key, quote=value) for key, value in values],
-        clarification=None,
+        clarification=clarification,
         question=question,
         question_field=field,
     )
@@ -54,11 +54,16 @@ async def test_prompt_selects_next_question_and_resumes_after_restart(session):
     await session.say(f"Начать запись. {SITUATION}")
     assert NEXT in session.chat.latest()[2]
     assert session.state().draft.dialogue_field == "Э"
+    await session.press("К итогу")
+    stale_save = session.callback("Сохранить")
     session.restart()
     enable_prompt(session)
     await session.say("/start")
-    assert NEXT in session.chat.latest()[2]
+    await session.press("Вернуться к диалогу")
+    assert session.chat.latest()[2] == NEXT
     assert session.model.converse.await_count == 1
+    await session.diary.handle(stale_save)
+    assert not session.cards()
     await session.say("Досада")
     draft_sent = session.model.converse.await_args.args[1]
     assert draft_sent.dialogue_field == "Э"
@@ -66,11 +71,36 @@ async def test_prompt_selects_next_question_and_resumes_after_restart(session):
     assert draft_sent.dialogue[0].question == NEXT
     assert session.state().draft.fields == {"С": [SITUATION], "Э": ["Досада"]}
     await session.press("К итогу")
-    assert set(session.chat.latest()[3]) == {"Сохранить", "Изменить", "Отменить"}
+    assert set(session.chat.latest()[3]) == {
+        "Сохранить",
+        "Изменить",
+        "Вернуться к диалогу",
+        "Отменить",
+    }
     assert session.chat.latest()[2] == (
         f"Карточка СМЭР\n\nСИТУАЦИЯ\n{SITUATION}\n\nМЫСЛИ\nНе заполнено"
         "\n\nЭМОЦИИ\nДосада\n\nРЕАКЦИЯ\nНе заполнено"
     )
+
+
+async def test_partial_review_preserves_pending_quote_confirmation(session):
+    enable_prompt(session)
+    session.model.converse = AsyncMock(
+        return_value=turn(
+            [("С", SITUATION)],
+            clarification=Clarification(field="М", reason="mixed", quote=THOUGHT),
+        )
+    )
+    await session.say(f"Начать запись. {SITUATION} {THOUGHT}")
+    question = session.chat.latest()[2]
+    assert "Подтвердить" in session.chat.latest()[3]
+    await session.press("К итогу")
+    assert "Сохранить" in session.chat.latest()[3]
+    await session.press("Вернуться к диалогу")
+    assert session.chat.latest()[2] == question
+    await session.press("Подтвердить")
+    assert session.state().draft.fields["М"] == [THOUGHT]
+    session.model.converse.assert_awaited_once()
 
 
 async def test_failed_dialogue_turn_retries_original_input_after_restart(session):
