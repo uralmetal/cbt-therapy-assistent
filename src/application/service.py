@@ -124,7 +124,9 @@ class Diary:
                 ):
                     state.review_terms_accepted = True
             elif event.text is not None and not state.halted:
-                if not event.supported or not (
+                if not event.supported:
+                    rejection = "Отправьте обычное текстовое сообщение до 2000 символов."
+                elif not (
                     self.admit(event.text)
                     or (self.free_text_review and state.review_terms_accepted)
                 ):

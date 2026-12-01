@@ -153,6 +153,9 @@ async def test_free_text_review_accepts_new_wording_only_after_intro(session):
     await session.say(new_phrase)
     assert session.state().draft.fields == {"С": ["В вымышленном городе отключили свет."]}
     assert session.model.safety_seen == [new_phrase]
+    await session.diary.handle(replace(session.event("x" * 2001), supported=False))
+    assert "до 2000 символов" in session.chat.latest()[2]
+    assert session.model.safety_seen == [new_phrase]
 
     await session.say("/start")
     await session.say("Подумал, что фонари скоро починят.")
