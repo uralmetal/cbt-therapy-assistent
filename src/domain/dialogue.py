@@ -32,27 +32,41 @@ _UNCERTAIN = {"не знаю", "не помню", "не уверен", "не у�
 
 
 _LABEL = re.compile(r"(?<!\w)([СМЭР])\s*:\s*", re.IGNORECASE)
-START = re.compile(
-    r"^(?:(?:я\s+)?хочу\s+)?(?:"
+_NOMINAL_START = r"(?:новая\s+запись|новый\s+эпизод)(?:\s+в свободном формате)?"
+_VERBAL_START = (
+    r"(?:(?:я\s+)?хочу\s+)?(?:"
     r"(?:начать|сделать)\s+(?:(?:новую|другую)\s+)?запись(?:\s+в дневнике)?|"
-    r"новая\s+запись|новый\s+эпизод|"
     r"давайте\s+запишем\s+эпизод|вести\s+запись"
-    r")(?:\s+в свободном формате)?(?=$|[\s.!:,])",
+    r")(?:\s+в свободном формате)?"
+)
+START = re.compile(
+    rf"^(?:{_VERBAL_START}(?=$|[\s.!:,])|{_NOMINAL_START}(?=\s*(?:$|[.!:,;—–])))",
     re.IGNORECASE,
 )
 _ROUTED_START = re.compile(
     r"(?:(?:привет|здравствуйте|добрый (?:день|вечер))\s*[,!.]?\s*)?"
     r"(?:(?:я\s+)?(?:хочу|хотел[аи]? бы)|давайте|можно|помогите)\s+"
     r"(?:разобрать|записать|оформить|зафиксировать)\s+"
-    r"(?:[а-яё-]+\s+){0,3}(?:ситуацию|эпизод|событие|запись|карточку)"
+    r"(?:(?:эту|этот|это|сво[юйеё]|мо[юйеё]|одну|один|новую|новый|ещ[её] один|"
+    r"необычную|неприятную|недавнюю|сложную|конкретную|учебную|вымышленную)\s+){0,3}"
+    r"(?:ситуацию|эпизод|событие|запись|карточку)"
     r"(?:\s+в\s+(?:дневнике|смэр))?",
     re.IGNORECASE,
 )
 
 
-def verified_start_prefix(prefix: str) -> bool:
-    request = prefix.strip(" .,:;!?—–-")
-    return bool(START.fullmatch(request) or _ROUTED_START.fullmatch(request))
+def verified_start_prefix(source: str, prefix: str) -> bool:
+    if not source.startswith(prefix):
+        return False
+    delimiters = " .,:;!?—–-\n\t"
+    request = prefix.strip(delimiters)
+    if not (START.fullmatch(request) or _ROUTED_START.fullmatch(request)):
+        return False
+    if re.fullmatch(_NOMINAL_START, request, re.IGNORECASE):
+        return bool(re.match(r"\s*(?:$|[.!:,;—–])", source[len(prefix.rstrip(delimiters)) :]))
+    return (
+        len(prefix) == len(source) or prefix[-1] in delimiters or source[len(prefix)] in delimiters
+    )
 
 
 class DialogueTurn(BaseModel):

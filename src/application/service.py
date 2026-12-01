@@ -637,16 +637,7 @@ class Diary:
                 return None, None
             if intent is None:
                 return None, self._retry_notice()
-            if (
-                intent.kind == "start"
-                and current.text.startswith(intent.prefix)
-                and verified_start_prefix(intent.prefix)
-                and (
-                    len(intent.prefix) == len(current.text)
-                    or intent.prefix[-1] in " .,:;!?—–-\n\t"
-                    or current.text[len(intent.prefix)] in " .,:;!?—–-\n\t"
-                )
-            ):
+            if intent.kind == "start" and verified_start_prefix(current.text, intent.prefix):
                 current.content_start = len(intent.prefix)
                 self._open_story(state, current)
                 if not current.text[current.content_start :].strip(" .,:;!?—–-"):

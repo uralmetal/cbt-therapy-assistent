@@ -10,7 +10,7 @@ SHA кода и стенда, логи и статус повторного не
 | 02 | Старт кнопкой, текстом и восстановление | L `test_returning_user_can_resume_draft_and_open_help_from_menu`, P `test_prompt_dialogue_and_editor_survive_new_postgres_pool` | R `resumed` с новым экземпляром Diary. U01, U14 открыты |
 | 03 | Свободный порядок и уточнение мысли | L `test_prompt_selects_next_question_and_resumes_after_restart`, `test_unextracted_thought_is_confirmed_before_changing_field` | R `ordinary`. U02 открыт |
 | 04 | Одна реплика после кнопки первого старта | L `test_onboarding_short_path_fills_same_first_episode` | R `onboarding`. U01 → U03 открыт |
-| 05 | Своя мысль, чужая речь, метка реакции | P `test_pg_saved_thought_requires_ownership_and_consistent_label`, L `test_reply_to_situation_keeps_unmarked_emotions_outside_card` | U05–U06 открыты |
+| 05 | Своя мысль, чужая речь, метка реакции | P `test_pg_saved_experience_requires_ownership_and_consistent_label`, L `test_reply_to_situation_keeps_unmarked_emotions_outside_card` | U05–U06 открыты |
 | 06 | Частичный итог, пустая С, возврат | L `test_partial_review_preserves_pending_quote_confirmation`, P `test_prompt_dialogue_and_editor_survive_new_postgres_pool` | R `resumed`. U07 открыт |
 | 07 | Редактор, подписанные данные, устаревшие токены | L `test_authenticated_editor_updates_one_draft_without_model_calls` | R `editor` через серверный обработчик. U08 для Mini App открыт |
 | 08 | Видимы поля и пропуски | L `test_prompt_selects_next_question_and_resumes_after_restart`, `test_authenticated_editor_updates_one_draft_without_model_calls` | U03 и U07 открыты |
@@ -18,7 +18,7 @@ SHA кода и стенда, логи и статус повторного не
 | 10 | Commit и сообщение об успехе | L `test_model_question_cannot_claim_save`, P `test_pg_migration_concurrency_restart_and_scoping` | R `save`. U10 открыт |
 | 11 | Один эпизод и следующая запись | L `test_onboarding_short_path_fills_same_first_episode`, `test_status_reports_saved_card_when_telegram_lost_success_notification` | U11–U12 открыты |
 | 12 | Подтверждённая отмена | L `test_labeled_input_partial_and_cancel`, `test_returning_user_can_resume_draft_and_open_help_from_menu` | U13 открыт |
-| 13 | Происхождение фразы и принятие конкретного показа | P `test_pg_saved_thought_requires_ownership_and_consistent_label`, L `test_rejected_provenance_and_retry_after_restart` | U05–U06 открыты |
+| 13 | Происхождение фразы и принятие конкретного показа | P `test_pg_saved_experience_requires_ownership_and_consistent_label`, L `test_rejected_provenance_and_retry_after_restart` | U05–U06 открыты |
 | 14 | Сбой обычной модели и поздний ответ | P `test_pg_gemini_timeout_keeps_input_until_explicit_retry_after_restart`, L `test_safety_only_and_late_ordinary_response` | Контролируемый сбой P. U14 открыт |
 | 15 | Угроза, предупреждение и доступный черновик | P `test_pg_safety_warning_keeps_review_and_allows_confirmed_save` | R `safety`. U15 открыт |
 | 16 | Недоступность, квота, отказ допуска и дубли | L `test_unavailable_safety_skips_input_and_allows_next_answer`, `test_safety_quota_skips_input_and_keeps_draft`, `test_unapproved_text_never_reaches_provider` | Сбой и квота контролируемые L |

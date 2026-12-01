@@ -476,15 +476,21 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
 
 
 @pytest.mark.parametrize(
-    ("reply", "quote", "expected"),
+    ("field", "reply", "quote", "expected"),
     [
-        ("Коллега прошептал: «Опоздаю». Я ничего не подумал.", "Опоздаю", None),
-        ("Моя реакция — Проверил расписание", "Проверил расписание", None),
-        ("Я подумал: «Опоздаю».", "Опоздаю", "Опоздаю"),
+        ("М", "Коллега прошептал: «Опоздаю». Я ничего не подумал.", "Опоздаю", None),
+        ("М", "«Опоздаю», — сказал коллега. Я ничего не подумал.", "Опоздаю", None),
+        ("М", "Коллега крикнул, что опоздает. Я ничего не подумал.", "опоздает", None),
+        ("М", "Коллега: Опоздаю. Я ничего не подумал.", "Опоздаю", None),
+        ("М", "Моя реакция — Проверил расписание", "Проверил расписание", None),
+        ("М", "Я подумал: «Опоздаю».", "Опоздаю", "Опоздаю"),
+        ("М", "«Опоздаю», — подумал я.", "Опоздаю", "Опоздаю"),
+        ("Э", "Коллега сказала: «Я почувствовала досаду».", "досаду", None),
+        ("Р", "«Проверил расписание», — сказал коллега.", "Проверил расписание", None),
     ],
 )
-async def test_pg_saved_thought_requires_ownership_and_consistent_label(
-    session, postgres, reply, quote, expected
+async def test_pg_saved_experience_requires_ownership_and_consistent_label(
+    session, postgres, field, reply, quote, expected
 ):
     from unittest.mock import AsyncMock
 
@@ -498,11 +504,11 @@ async def test_pg_saved_thought_requires_ownership_and_consistent_label(
                 values=[QuotedValue(field="С", quote=situation)],
                 clarification=None,
                 question=None,
-                question_field="М",
+                question_field=field,
             ),
             DialogueExtraction(
                 other_episode=False,
-                values=[QuotedValue(field="М", quote=quote)],
+                values=[QuotedValue(field=field, quote=quote)],
                 clarification=None,
                 question=None,
                 question_field="Э",
@@ -523,7 +529,7 @@ async def test_pg_saved_thought_requires_ownership_and_consistent_label(
         async with store.transaction(session.subject(1)) as tx:
             cursor = await tx.connection.execute("SELECT fields FROM cbt.card")
             (fields,) = await cursor.fetchone()
-        assert fields.get("М") == ([expected] if expected else None)
+        assert fields.get(field) == ([expected] if expected else None)
         assert fields["С"] == [situation]
     finally:
         await store.close()
@@ -679,11 +685,13 @@ async def test_release_probe_checks_live_path_contract(postgres, session, caplog
     try:
         with caplog.at_level(logging.INFO, logger="uvicorn.error"):
             await run_prompt_render_probe(store, session.model, b"test-key", "fixture")
+            await run_prompt_render_probe(store, session.model, b"test-key", "fixture")
         assert (
             "ordinary=True resumed=True editor=True safety=True save=True onboarding=True isolation=True"
             in caplog.text
         )
         assert SAFETY_FIXTURE in session.model.safety_seen
+        assert "Prompt release restart: prior_save=True draft_restored=True" in caplog.text
         assert session.model.converse.await_count == 2
     finally:
         await store.close()

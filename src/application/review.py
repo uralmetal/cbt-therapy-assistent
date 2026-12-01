@@ -17,10 +17,20 @@ NO = {"нет", "не надо", "не оформляй"}
 _QUOTATION = re.compile(r'«[^»]+»|[„“][^“”]+[“”]|"[^"]+"')
 _REPORTED = re.compile(
     r"\b(?:сказал[аи]?|написал[аи]?|ответил[аи]?|прошептал[аи]?|"
-    r"пробормотал[аи]?|воскликнул[аи]?|произн[её]с(?:ла|ли)?)\b",
+    r"пробормотал[аи]?|воскликнул[аи]?|крикнул[аи]?|произн[её]с(?:ла|ли)?)\b",
     re.IGNORECASE,
 )
 _INDIRECT_SPEECH = re.compile(r"(?:\s*,?\s+что|\s*[:—–])\s*$", re.IGNORECASE)
+_OWN_QUOTE_PREFIX = {
+    "М": r"я\s+подумал[аи]?|мне\s+(?:показалось|пришло в голову)",
+    "Э": r"я\s+(?:испытал[аи]?|(?:по)?чувствовал[аи]?)",
+    "Р": r"я\s+(?:сделал[аи]?|отреагировал[аи]?)",
+}
+_OWN_QUOTE_SUFFIX = {
+    "М": r"моя мысль|мои мысли|подумал[аи]? я|я подумал[аи]?",
+    "Э": r"моя эмоция|мои эмоции|почувствовал[аи]? я",
+    "Р": r"моя реакция|мои реакции|отреагировал[аи]? я",
+}
 _SECTION = re.compile(
     r"(?<!\w)(?:(?P<s>с(?=\s*:)|(?:у меня произошла следующая )?ситуация|"
     r"случилась такая ситуация)|"
@@ -145,13 +155,15 @@ def clarification_text(item, observation=None):
     return QUESTIONS[item.field]
 
 
-def _quote_spans(source, value):
+def _quote_spans(source, value, *, confirm_standalone=False):
     normalized = value.quote.casefold().strip(" .!?")
     if not normalized or normalized in YES | NO or clearly_ambiguous(value.quote, value.field):
         return
     for match in re.finditer(re.escape(value.quote), source):
         start, end = match.span()
-        if value.field == "М" and _reported_thought(source, start, end):
+        if value.field != "С" and _reported_excerpt(
+            source, start, end, value.field, confirm_standalone=confirm_standalone
+        ):
             continue
         yield Span(field=value.field, start=start, end=end, quote=value.quote)
 
@@ -169,26 +181,63 @@ def thought_confirmation(text):
     ):
         return None
     candidate = Clarification(field="М", reason="mixed", quote=quote)
-    return candidate if next(_quote_spans(text, candidate), None) else None
+    return candidate if next(_quote_spans(text, candidate, confirm_standalone=True), None) else None
 
 
-def _reported_thought(source, start, end):
+def _matching_heading(prefix, field):
+    heading = next(reversed(list(_SECTION.finditer(prefix))), None)
+    return (
+        heading
+        and _SECTION_FIELDS[heading.lastgroup] == field
+        and not prefix[heading.end() :].strip()
+    )
+
+
+def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
+    reiteration = _THOUGHT_REITERATION.match(source) if field == "М" else None
+    own_prefix_pattern = r"^\s*(?:" + _OWN_QUOTE_PREFIX[field] + r")\b"
     for quotation in _QUOTATION.finditer(source):
-        if start < quotation.end() and end > quotation.start():
-            before = source[max(0, quotation.start() - 70) : quotation.start()]
-            clause = re.split(r"[.!?;»”]", before)[-1]
-            own_thought = re.search(r"\bя подумал[аи]?\s*[:,—–-]\s*$", clause, re.IGNORECASE)
-            section = next(reversed(list(_SECTION.finditer(clause))), None)
-            own_label = section and section.lastgroup == "m" and not clause[section.end() :].strip()
-            if not (own_thought or own_label) and (
-                _REPORTED.search(clause) or re.search(r"\S\s*[:—–]\s*$", clause)
-            ):
-                return True
-    if (reiteration := _THOUGHT_REITERATION.match(source)) and start == reiteration.end():
+        if not (start < quotation.end() and end > quotation.start()):
+            continue
+        before = re.split(r"[.!?;»”\n]", source[: quotation.start()])[-1]
+        after = source[quotation.end() :]
+        own_suffix = re.match(
+            r"^\s*(?:[,—–-]\s*)+(?:" + _OWN_QUOTE_SUFFIX[field] + r")\b", after, re.IGNORECASE
+        )
+        attribution = re.match(r"^\s*(?:[,—–-]\s*)+([^.!?;\n]+)", after)
+        if (
+            attribution
+            and not own_suffix
+            and (re.match(r"\s*,?\s*[—–-]", after) or _REPORTED.search(attribution[1]))
+        ):
+            return True
+        reiterated = reiteration and reiteration.end() == quotation.start()
+        own_prefix = re.match(own_prefix_pattern, before, re.IGNORECASE) or reiterated
+        standalone = (
+            confirm_standalone
+            and not source[: quotation.start()].strip()
+            and not after.strip(" .!?\n")
+        )
+        if not (own_prefix or _matching_heading(before, field) or own_suffix or standalone):
+            return True
+        if _REPORTED.search(before) and not reiterated:
+            return True
+    if reiteration and start == reiteration.end():
         return False
-    before = source[max(0, start - 100) : start]
+
+    before = re.split(r"[.!?;»”\n]", source[:start])[-1].rstrip(' «„“"')
+    own_intro = _matching_heading(before, field) or re.match(
+        own_prefix_pattern, before, re.IGNORECASE
+    )
+    if _INDIRECT_SPEECH.search(before) and (
+        _REPORTED.search(before)
+        or not (own_intro or re.match(r"^\s*(?:я|мне|меня)\b", before, re.IGNORECASE))
+    ):
+        return True
+    excerpt = source[start:end]
     return any(
-        _INDIRECT_SPEECH.fullmatch(before[verb.end() :]) for verb in _REPORTED.finditer(before)
+        re.match(r"\s*(?:,?\s+что\b|[:—–])", excerpt[verb.end() :], re.IGNORECASE)
+        for verb in _REPORTED.finditer(excerpt)
     )
 
 
@@ -229,7 +278,7 @@ def _thought_values(source, spans, sections, *, complete):
                 _THOUGHT_SENTENCE.match(sentence)
                 and _section_for(match.start(), match.end(), sections) in {None, "М"}
                 and not clearly_ambiguous(sentence, "М")
-                and not _reported_thought(source, match.start(), match.end())
+                and not _reported_excerpt(source, match.start(), match.end(), "М")
                 and not any(text.strip() in sentence for _, text in thoughts)
             ):
                 thoughts.append((match.start(), sentence))

@@ -1,5 +1,6 @@
 import logging
 from hashlib import sha256
+from time import time_ns
 
 from src.application.ports import StorageUnavailable
 from src.application.service import SAFETY_WARNING, Diary
@@ -240,9 +241,24 @@ async def run_prompt_render_probe(store, model, key, probe_id):
 
     try:
         async with store.transaction(subject) as transaction:
-            if transaction.state.generation:
-                LOG.info("Prompt and editor smoke skipped: this run was already started")
-                return
+            repeated = transaction.state.generation > 0
+            saved_on_previous_start = transaction.state.last_result == "saved"
+        if repeated:
+            async with store.transaction(other_subject) as transaction:
+                previous = transaction.state.draft
+            if previous and previous.complete:
+                await diary(other_chat, onboarding=True).handle(
+                    Event(time_ns(), other_user, 1, text="/start")
+                )
+            async with store.transaction(other_subject) as transaction:
+                current = transaction.state.draft
+            restored = bool(previous and current == previous and "Сохранить" in other_chat.buttons)
+            LOG.info(
+                "Prompt release restart: prior_save=%s draft_restored=%s",
+                saved_on_previous_start,
+                restored,
+            )
+            return
 
         await diary(chat).handle(Event(1, user, 1, text=text))
         async with store.transaction(subject) as transaction:
