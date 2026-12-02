@@ -6,9 +6,12 @@ from urllib.parse import urlencode
 
 import httpx
 import pytest
+from conftest import quoted_value
 
 from src.application.ports import ProviderUnavailable
-from src.domain.review import Clarification, DialogueExtraction, QuotedValue
+from src.domain.dialogue import Draft
+from src.domain.review import Clarification, DialogueExtraction
+from src.domain.state import PendingClarification
 from src.infrastructure.providers import Telegram
 from src.interfaces.http import create_app
 
@@ -21,7 +24,7 @@ EDITOR_TOKEN = "1234:test-bot-token"
 def turn(values=(), question=None, field=None, *, clarification=None):
     return DialogueExtraction(
         other_episode=False,
-        values=[QuotedValue(field=key, quote=value) for key, value in values],
+        values=[quoted_value(*item) for item in values],
         clarification=clarification,
         question=question,
         question_field=field,
@@ -292,6 +295,26 @@ async def test_authenticated_editor_updates_one_draft_without_model_calls(sessio
     assert session.state().draft is None
 
 
+async def test_cached_draft_requires_editor_review_and_discards_unbound_quote(session):
+    enable_prompt(session)
+    async with session.store.transaction(session.subject(1)) as tx:
+        tx.state.draft = Draft(
+            episode="legacy",
+            fields={"С": [SITUATION], "Э": ["Досада"]},
+            review=True,
+        )
+        tx.state.paused_clarification = PendingClarification(
+            field="М", reason="mixed", quote="Придётся менять маршрут."
+        )
+    await session.say("/start")
+    assert "Сохранить" not in session.chat.latest()[3]
+    assert session.state().paused_clarification is None
+    token = session.chat.latest()[3]["Изменить"].removeprefix("webapp:")
+    assert await session.diary.apply_editor(1, token, {"С": SITUATION, "М": "", "Э": "", "Р": ""})
+    await session.press("Сохранить")
+    assert list(session.cards().values()) == [{"С": [SITUATION]}]
+
+
 async def test_final_buttons_open_authenticated_mini_app():
     captured = []
 
@@ -403,9 +426,9 @@ async def test_repeated_excerpt_prefers_its_explicit_section(session):
     session.model.converse = AsyncMock(
         return_value=turn(
             [
-                ("С", "Поезд ушёл"),
+                ("С", "Поезд ушёл, на табло мигало слово досада."),
                 ("М", "Придётся ждать"),
-                ("Э", "досада"),
+                ("Э", "досада", "Э: досада."),
                 ("Р", "Сел на скамейку"),
             ]
         )
@@ -415,3 +438,39 @@ async def test_repeated_excerpt_prefers_its_explicit_section(session):
     assert "Сохранить" in session.chat.latest()[3]
     assert session.state().draft.fields["Э"] == ["досада"]
     session.model.converse.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("field", "source", "quote", "context"),
+    [
+        ("Э", "Я не почувствовал тогда — досаду.", "досаду", "досаду"),
+        ("Э", "Пассажир сказал: «Мои эмоции: досада».", "досада", "Мои эмоции: досада"),
+        ("Р", "Пассажир сел на скамейку.", "Пассажир сел на скамейку.", None),
+        ("Р", "Р: Пассажир сообщил, что сел.", "Пассажир сообщил, что сел.", None),
+        ("Р", "Я встал, сосед сел на скамейку.", "Я встал, сосед сел на скамейку.", None),
+        ("М", "Я ничего не подумал.", "Я ничего не подумал.", None),
+        ("М", "М: Пассажир признался, что опоздает.", "Пассажир признался, что опоздает.", None),
+        ("С", "Он не сказал, что поезд ушёл.", "поезд ушёл", None),
+        ("Э", "Досада.", "Досада", "другой контекст"),
+    ],
+)
+async def test_valid_model_claim_cannot_import_a_value_without_source_support(
+    session, field, source, quote, context
+):
+    enable_prompt(session)
+    session.model.converse = AsyncMock(
+        side_effect=[
+            turn([("С", SITUATION)], field=field),
+            turn([(field, quote, context)], field="Р"),
+        ]
+    )
+    if field == "С":
+        session.model.converse.side_effect = [turn([(field, quote, context)], field="Р")]
+        await session.say(f"Начать запись. {source}")
+        assert not session.state().draft.fields
+    else:
+        await session.say(f"Начать запись. {SITUATION}")
+        await session.say(source)
+        assert session.state().draft.fields == {"С": [SITUATION]}
+    assert "Подтвердить" not in session.chat.latest()[3]
+    assert session.state().draft.dialogue_field == field

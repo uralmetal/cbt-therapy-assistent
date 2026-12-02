@@ -2,8 +2,9 @@ import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
+from conftest import quoted_value
 
-from src.domain.review import Clarification, QuotedValue, StartIntent, StoryExtraction
+from src.domain.review import Clarification, StartIntent, StoryExtraction
 
 SITUATION = "На станции отменили поезд."
 THOUGHT = "Мне придётся изменить маршрут."
@@ -16,7 +17,7 @@ FIELDS = {"С": [SITUATION], "М": [THOUGHT], "Э": [EMOTION], "Р": [REACTION]}
 def result(values=(), question=None, *, other_episode=False):
     return StoryExtraction(
         other_episode=other_episode,
-        values=[QuotedValue(field=field, quote=quote) for field, quote in values],
+        values=[quoted_value(*item) for item in values],
         clarification=question,
     )
 
@@ -27,7 +28,14 @@ def enable_review(session, *, kind="suggest", extraction=None):
     session.model.extract_story = AsyncMock(
         return_value=extraction
         if extraction is not None
-        else result((field, phrases[0]) for field, phrases in FIELDS.items())
+        else result(
+            [
+                ("С", SITUATION, f"{SITUATION} Моя мысль:"),
+                ("М", THOUGHT),
+                ("Э", EMOTION),
+                ("Р", REACTION),
+            ]
+        )
     )
 
 
@@ -159,7 +167,7 @@ async def test_reply_to_situation_keeps_unmarked_emotions_outside_card(session):
     first = "Он считает меня некомпетентной"
     second = "Наверное, я плохо справляюсь со своей работой"
     session.model.extract_story.return_value = result(
-        [("М", "я плохо справляюсь со своей работой")],
+        [("М", first), ("М", second)],
         Clarification(field="М", reason="mixed"),
     )
     await session.say(f"{first}. {second}.")
@@ -210,7 +218,7 @@ async def test_marked_thought_that_names_anger_is_proposed_as_emotion(session):
     assert "к полю «Эмоции»?" in session.chat.latest()[2]
     assert "Э" not in session.state().draft.fields
     await session.say("да")
-    assert session.state().draft.fields["Э"] == ["зол"]
+    assert session.state().draft.fields["Э"] == [quote]
 
 
 async def test_manual_emotion_recovery_cannot_copy_whole_sentence(session):

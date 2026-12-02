@@ -48,7 +48,7 @@ async def run_render_probe(store, model, admit, key, probe_id):
                 if transaction.state.draft is not None:
                     LOG.info("Gemini smoke %s skipped: this run was already started", name)
                     continue
-                transaction.state.draft = Draft(episode=fixture_key.hex()[:32])
+                transaction.state.draft = Draft.new(fixture_key.hex()[:32])
                 transaction.state.draft.put("С", [SITUATION])
                 if offset:
                     transaction.state.draft.review = True

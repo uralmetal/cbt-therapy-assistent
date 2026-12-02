@@ -5,7 +5,8 @@ from pydantic import BaseModel, Field, StringConstraints
 from src.domain.dialogue import MAX_FIELD, SmerField
 
 Quote = Annotated[str, StringConstraints(min_length=1, max_length=MAX_FIELD)]
-Reason = Literal["mixed", "interpretation", "author", "missing"]
+ContextQuote = Annotated[str, StringConstraints(min_length=1, max_length=1200)]
+Reason = Literal["mixed", "interpretation", "author", "scope", "missing"]
 
 
 class StartIntent(BaseModel, extra="forbid", strict=True):
@@ -16,6 +17,9 @@ class StartIntent(BaseModel, extra="forbid", strict=True):
 class QuotedValue(BaseModel, extra="forbid", strict=True):
     field: SmerField
     quote: Quote
+    context_quote: ContextQuote
+    owner: Literal["self", "other", "unknown", "not_applicable"]
+    assertion: Literal["asserted", "denied", "hypothetical", "unknown"]
 
 
 class Clarification(BaseModel, extra="forbid", strict=True):

@@ -1,8 +1,7 @@
 import re
-from itertools import pairwise
 
 from src.domain.dialogue import FIELDS, QUESTIONS, Draft, Span, clearly_ambiguous
-from src.domain.review import Clarification
+from src.domain.review import Clarification, QuotedValue
 
 YES = {
     "да",
@@ -16,42 +15,8 @@ YES = {
 NO = {"нет", "не надо", "не оформляй"}
 
 _QUOTATION = re.compile(r'«[^»]+»|[„“][^“”]+[“”]|"[^"]+"')
-_REPORTED = re.compile(
-    r"\b(?:сказал[аи]?|написал[аи]?|ответил[аи]?|сообщил[аи]?|прошептал[аи]?|"
-    r"пробормотал[аи]?|воскликнул[аи]?|крикнул[аи]?|произн[её]с(?:ла|ли)?)\b",
-    re.IGNORECASE,
-)
-_INDIRECT_SPEECH = re.compile(r"(?:\s*,?\s+что|\s*[:—–])\s*$", re.IGNORECASE)
-_OWN_QUOTE_PREFIX = {
-    "М": r"я\s+подумал[аи]?|мне\s+(?:показалось|пришло в голову)",
-    "Э": r"я\s+(?:испытал[аи]?|(?:по)?чувствовал[аи]?)",
-    "Р": r"я\s+(?:сделал[аи]?|отреагировал[аи]?)",
-}
-_OWN_QUOTE_SUFFIX = {
-    "М": r"моя мысль|мои мысли|подумал[аи]? я|я подумал[аи]?",
-    "Э": r"моя эмоция|мои эмоции|почувствовал[аи]? я",
-    "Р": r"моя реакция|мои реакции|отреагировал[аи]? я",
-}
-_OTHER_ACTOR = re.compile(
-    r"^\s*(?:(?:а|но|и)\s+)?(?:(?:мой|моя|наш|наша|этот|эта)\s+)?"
-    r"(?:он|она|они|вы|ты|друг|подруга|коллег[аи]|сосед[аи]?|начальник|начальница|"
-    r"собеседник|водитель|прохожий|мама|папа)\b",
-    re.IGNORECASE,
-)
-_DROPPED_NEGATION = re.compile(r"\b(?:не\s+(?!только\b)|ни\s+)(?:[\w-]+\s+){0,2}$", re.IGNORECASE)
-_NEGATED_EMOTION_PREDICATE = re.compile(
-    r"\bне\s+(?:(?:по)?чувствовал|испытал|испытывал|ощутил|ощущал)[аи]?\s*$",
-    re.IGNORECASE,
-)
 _ADDRESSED_IMPERATIVE = re.compile(
     r"^(?:ты|вы)\b[^.!?;\n]*\bне\s+[а-яё]+(?:й|йте|ь|ьте)\b", re.IGNORECASE
-)
-_EXPERIENCE_LEAD = re.compile(
-    r"(?:(?:вчера|сегодня|тогда|сначала|сразу|затем|потом|просто|вдруг|"
-    r"в тот момент|в этот момент|по итогу|я|мне|меня|у меня|мною|себя|"
-    r"(?:по)?чувствовал[аи]?|испыт(?:ал|ывал)[аи]?|ощутил[аи]?|решил[аи]?|"
-    r"было|стало|возникл[аио]?|чувство|и)\s+)*",
-    re.IGNORECASE,
 )
 _OWN_EXPERIENCE = re.compile(
     r"^(?:(?:вчера|сегодня|тогда|сначала|сразу|затем|потом|в (?:тот|этот) момент)\s+)*"
@@ -59,9 +24,6 @@ _OWN_EXPERIENCE = re.compile(
     r"(?:я|мне|меня|у меня|мною)\b",
     re.IGNORECASE,
 )
-_JOINED_CLAUSE = re.compile(r",|\s+(?:и|но|а|затем|потом)\s+", re.IGNORECASE)
-_DEPENDENT_CLAUSE = re.compile(r"\b(?:что|будто|как)\b", re.IGNORECASE)
-_ATTRIBUTION_BOUNDARY = re.compile(r"(?<!\d):|:(?!\d)|[—–]|(?<=\s)-|-(?=\s)")
 # A general past-tense suffix is not enough to distinguish a predicate from a name.
 _IMPLICIT_ACTION = re.compile(
     r"^(?:не\s+)?(?:(?:сел|встал|сжал|разжал|проверил|посмотрел|замолчал|"
@@ -79,6 +41,7 @@ _SECTION = re.compile(
     re.IGNORECASE,
 )
 _SECTION_FIELDS = dict(zip(("s", "m", "e", "r"), FIELDS, strict=True))
+_INLINE_LABEL = re.compile(r"[смэр]\s*:", re.IGNORECASE)
 _GENERIC_FEELING = re.compile(
     r"\b(?:ужасно|плохо|нехорошо|нормально|странно|неприятно|тяжело)\b", re.IGNORECASE
 )
@@ -89,6 +52,13 @@ _FEELING_REPORT = re.compile(
 _EMOTION_PREFIX = re.compile(
     r"^\s*(?:(?:я\s+)?(?:испыт\w+|(?:по)?чувств\w+|ощут\w+)"
     r"(?:\s+себя)?|(?:мои\s+)?эмоции|мне|это(?:\s+чувство)?|чувство)\s*[:—–-]?\s+",
+    re.IGNORECASE,
+)
+_DIRECT_EMOTION_ANSWER = re.compile(
+    r"(?:(?:вчера|сегодня|тогда|сначала|сразу|затем|потом|неожиданно|"
+    r"в (?:тот|этот) момент|после разговора(?: с коллегой)?|в \d{1,2}:\d{2})\s+)*"
+    r"(?:я\s+)?(?:неожиданно\s+)?(?:испытал[аи]?|испытывал[аи]?|"
+    r"(?:по)?чувствовал[аи]?|ощутил[аи]?|заметил[аи]?)\s*(?:[—–-]\s*)?(?P<value>.+)",
     re.IGNORECASE,
 )
 _EMOTION_EDIT = re.compile(
@@ -116,15 +86,32 @@ _DIRECT_EMOTION = re.compile(
     r"(?:я\s+)?(?:испыт\w+|(?:по)?чувств\w+)\s+)",
     re.IGNORECASE,
 )
-_THOUGHT_SENTENCE = re.compile(
-    r"^(?:(?:он|она|они)\s+(?:счита\w+|дума\w+)\s+(?:меня|обо мне|что я)\b|"
-    r"я\s+подумал[аи]?\s*[:,])",
-    re.IGNORECASE,
-)
 _THOUGHT_QUALIFIER = re.compile(
     r"(?:^|[.!?]\s*)(?:наверное|вероятно|возможно|видимо|может быть)\s*,\s*$",
     re.IGNORECASE,
 )
+_DIRECT_THOUGHT = re.compile(
+    r"^(?:(?:наверное|вероятно|возможно|видимо|может быть)\s*,\s*)?"
+    r"(?:(?:я|мне|меня|мой|моя|моё|это|вс[её]|снова|прид[её]тся|надо|нужно|"
+    r"нельзя|можно|как|что|почему|зачем)\b|(?:он|она) считает меня\b|"
+    r"(?:не\s+)?[а-яё]+(?:аю|ею|яю|юсь|усь)[.!?]*$)",
+    re.IGNORECASE,
+)
+_THOUGHT_INTRO = r"я\s+подумал[аи]?|мне\s+(?:показалось|пришло в голову)"
+_THOUGHT_ATTRIBUTION = r"моя мысль|мои мысли|подумал[аи]? я|я подумал[аи]?"
+_MISSING_THOUGHT = re.compile(
+    r"^(?:я\s+)?(?:ничего\s+не\s+(?:думал|подумал|вспомнил)[аи]?|"
+    r"не\s+(?:думал|подумал)[аи]?\b|(?:мыслей|мысли)\s+не\s+было\b)",
+    re.IGNORECASE,
+)
+_BODY_REACTION = re.compile(
+    r"^(?:(?:задрожали|дрожали|сжались)\s+(?:руки|колени|пальцы)|"
+    r"(?:сердце|пульс)\s+(?:забилось|участил[ао]?сь|колотилось))\b",
+    re.IGNORECASE,
+)
+_COMPLEX_DIRECT_SCOPE = re.compile(r"[;:\n—–]|\b(?:будто|дескать|якобы)\b", re.IGNORECASE)
+_DEPENDENT_STATEMENT = re.compile(r"\S,?\s+(?:что|как)\s+", re.IGNORECASE)
+_REACTION_BOUNDARIES = re.compile(r"[,!?\.]")
 _THOUGHT_REITERATION = re.compile(
     r"^я\s+(?:же\s+(?:уже\s+)?|уже\s+)(?:писал[аи]?|написал[аи]?|сказал[аи]?)\s*,\s*что\s+",
     re.IGNORECASE,
@@ -134,6 +121,12 @@ _REASONS = {
     "interpretation": "Здесь есть оценка ситуации. Что конкретно вы увидели или услышали?",
     "author": "Пока неясно, чьи это слова. Какая мысль возникла у вас?",
     "mixed": "В этой фразе смешались разные части эпизода.",
+}
+_OWN_ANSWER = {
+    "С": "Какое одно событие вы хотите разобрать? Опишите, что произошло.",
+    "М": "Какая мысль или образ возникли у вас в тот момент? Напишите своими словами.",
+    "Э": "Что вы сами почувствовали в тот момент? Назовите только свои эмоции.",
+    "Р": "Что именно сделали или ощутили вы сами? Опишите свою реакцию целиком.",
 }
 
 
@@ -186,6 +179,8 @@ def clarification_text(item, observation=None):
         return _REASONS["interpretation"]
     if item.reason == "author" and item.field == "М":
         return _REASONS["author"]
+    if item.reason in {"author", "scope"}:
+        return _OWN_ANSWER[item.field]
     if item.reason == "mixed":
         return _REASONS["mixed"] + " " + QUESTIONS[item.field]
     if observation:
@@ -193,17 +188,39 @@ def clarification_text(item, observation=None):
     return QUESTIONS[item.field]
 
 
-def _quote_spans(source, value, *, confirm_standalone=False):
+def _unique_start(source, quote):
+    start = source.find(quote)
+    if start < 0 or source.find(quote, start + 1) >= 0:
+        return None
+    return start
+
+
+def _quote_span(source, value):
     normalized = value.quote.casefold().strip(" .!?")
     if not normalized or normalized in YES | NO or clearly_ambiguous(value.quote, value.field):
         return
-    for match in re.finditer(re.escape(value.quote), source):
-        start, end = match.span()
-        if value.field != "С" and _reported_excerpt(
-            source, start, end, value.field, confirm_standalone=confirm_standalone
+    if isinstance(value, QuotedValue):
+        context_start = _unique_start(source, value.context_quote)
+        relative_start = _unique_start(value.context_quote, value.quote)
+        owner = "not_applicable" if value.field == "С" else "self"
+        if (
+            context_start is None
+            or relative_start is None
+            or value.owner != owner
+            or value.assertion != "asserted"
         ):
-            continue
-        yield Span(field=value.field, start=start, end=end, quote=value.quote)
+            return
+        start = context_start + relative_start
+    else:
+        start = _unique_start(source, value.quote)
+        if start is None:
+            return None
+    end = start + len(value.quote)
+    if (start > 0 and source[start - 1].isalnum() and source[start].isalnum()) or (
+        end < len(source) and source[end - 1].isalnum() and source[end].isalnum()
+    ):
+        return None
+    return Span(field=value.field, start=start, end=end, quote=value.quote)
 
 
 def thought_confirmation(text):
@@ -212,186 +229,16 @@ def thought_confirmation(text):
         not 0 < len(quote) <= 160
         or not re.fullmatch(r"[^.!?:;\n]+[.!]?", quote)
         or _SECTION.search(quote)
-        or _REPORTED.search(quote)
+        or not _DIRECT_THOUGHT.match(quote)
+        or _COMPLEX_DIRECT_SCOPE.search(quote)
+        or _MISSING_THOUGHT.match(quote)
         or _GENERIC_FEELING.fullmatch(quote.rstrip(".!"))
         or _is_emotional_sentence(quote)
         or emotion_values(quote, named_only=True)
     ):
         return None
     candidate = Clarification(field="М", reason="mixed", quote=quote)
-    return candidate if next(_quote_spans(text, candidate, confirm_standalone=True), None) else None
-
-
-def _matching_heading(prefix, field):
-    heading = next(reversed(list(_SECTION.finditer(prefix))), None)
-    return (
-        heading
-        and _SECTION_FIELDS[heading.lastgroup] == field
-        and not prefix[heading.end() :].strip()
-    )
-
-
-def _owns_joined_experience(parts, field):
-    owned = True
-    for part in parts:
-        text = _SECTION.split(part)[-1].strip()
-        if _OWN_EXPERIENCE.match(text):
-            owned = True
-        elif text and not (
-            _IMPLICIT_ACTION.match(text)
-            or _EXPERIENCE_LEAD.fullmatch(text + " ")
-            or (field == "Э" and emotion_values(text, named_only=True))
-        ):
-            owned = False
-    return owned
-
-
-def _owns_introduction(introduction, field):
-    if _matching_heading(introduction, field):
-        return True
-    clause = _JOINED_CLAUSE.split(introduction)[-1].lstrip()
-    return bool(_OWN_EXPERIENCE.match(clause) and not _DEPENDENT_CLAUSE.search(clause))
-
-
-def _inside_other_speaker_clause(sentence, boundaries, field):
-    """Keep a detached first-person clause attached to its introducing speaker."""
-    quotations = [match.span() for match in _QUOTATION.finditer(sentence)]
-    boundaries = [
-        boundary
-        for boundary in boundaries
-        if not any(start <= boundary.start() < end for start, end in quotations)
-    ]
-    clause_start = 0
-    for boundary, next_boundary in pairwise(boundaries):
-        introduction = sentence[clause_start : boundary.end()]
-        clause_start = boundary.end()
-        if _owns_introduction(introduction, field):
-            continue
-        # A closed quotation ends its own speech without binding the following clause.
-        if _QUOTATION.match(sentence[clause_start:].lstrip()):
-            continue
-        continuation = sentence[clause_start : next_boundary.start()]
-        parts = (part.strip() for part in _JOINED_CLAUSE.split(continuation) if part.strip())
-        if _REPORTED.search(introduction) or any(
-            _OWN_EXPERIENCE.match(part)
-            or _IMPLICIT_ACTION.match(part)
-            or _EXPERIENCE_LEAD.fullmatch(part + " ")
-            for part in parts
-        ):
-            return True
-    return False
-
-
-def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
-    excerpt = source[start:end]
-    sentence = re.split(r"[.!?;\n]", source[:start])[-1]
-    boundaries = list(_ATTRIBUTION_BOUNDARY.finditer(sentence))
-    introduction, clause = "", sentence
-    if boundaries:
-        if len(boundaries) > 1 and _inside_other_speaker_clause(sentence, boundaries, field):
-            return True
-        # Use the immediate introduction to validate a detached clause locally.
-        boundary = boundaries[-1].end()
-        previous = boundaries[-2].end() if len(boundaries) > 1 else 0
-        introduction, clause = sentence[previous:boundary], sentence[boundary:]
-    preceding, *joined = _JOINED_CLAUSE.split(clause)
-    before_conjunction = joined[-1] if joined else preceding
-    subordinate = re.match(r"\s*(?:что|будто)\b", before_conjunction, re.IGNORECASE)
-    attributed = clause if subordinate else before_conjunction
-    attributed = _SECTION.split(attributed)[-1]
-    spoken_reaction = (
-        field == "Р" and _matching_heading(sentence, field) and _ADDRESSED_IMPERATIVE.match(excerpt)
-    )
-    # A dash can detach the object of a negated predicate without starting a new assertion.
-    negated_emotion = (
-        field == "Э"
-        and _NEGATED_EMOTION_PREDICATE.search(introduction[:-1])
-        and not _OWN_EXPERIENCE.match(before_conjunction.lstrip())
-    )
-    if (
-        negated_emotion
-        or _DROPPED_NEGATION.search(before_conjunction)
-        or (
-            not spoken_reaction
-            and _OTHER_ACTOR.match(attributed + excerpt)
-            and (field in {"Э", "Р"} or re.search(r"\b(?:что|будто)\b", attributed, re.IGNORECASE))
-        )
-    ):
-        return True
-    reiteration = _THOUGHT_REITERATION.match(source) if field == "М" else None
-    own_prefix_pattern = r"^\s*(?:" + _OWN_QUOTE_PREFIX[field] + r")\b"
-    quoted = False
-    for quotation in _QUOTATION.finditer(source):
-        if not (start < quotation.end() and end > quotation.start()):
-            continue
-        before = re.split(r"[.!?;»”\n]", source[: quotation.start()])[-1]
-        after = source[quotation.end() :]
-        own_suffix = re.match(
-            r"^\s*(?:[,—–-]\s*)+(?:" + _OWN_QUOTE_SUFFIX[field] + r")\b", after, re.IGNORECASE
-        )
-        attribution = re.match(r"^\s*(?:[,—–-]\s*)+([^.!?;\n]+)", after)
-        if (
-            attribution
-            and not own_suffix
-            and (re.match(r"\s*,?\s*[—–-]", after) or _REPORTED.search(attribution[1]))
-        ):
-            return True
-        reiterated = reiteration and reiteration.end() == quotation.start()
-        own_prefix = re.match(own_prefix_pattern, before, re.IGNORECASE) or reiterated
-        standalone = (
-            confirm_standalone
-            and not source[: quotation.start()].strip()
-            and not after.strip(" .!?\n")
-        )
-        if not (own_prefix or _matching_heading(before, field) or own_suffix or standalone):
-            return True
-        if _REPORTED.search(before) and not reiterated:
-            return True
-        quoted = True
-    if reiteration and start == reiteration.end():
-        return False
-    if not quoted:
-        if introduction and not _owns_introduction(introduction, field):
-            return True
-        if dependent := _DEPENDENT_CLAUSE.search(clause):
-            owner = _SECTION.split(clause[: dependent.start()])[-1].strip(" ,")
-            if owner and not _OWN_EXPERIENCE.match(owner):
-                return True
-            complement = clause[dependent.end() :].strip()
-            if (
-                field in {"Э", "Р"}
-                and complement
-                and not (
-                    _OWN_EXPERIENCE.match(complement)
-                    or _EXPERIENCE_LEAD.fullmatch(complement + " ")
-                )
-            ):
-                return True
-        lead = _SECTION.split(before_conjunction)[-1].strip()
-        if field in {"Э", "Р"} and not _OWN_EXPERIENCE.match(lead):
-            if lead and not _EXPERIENCE_LEAD.fullmatch(lead + " "):
-                return True
-            if (
-                joined
-                and not _SECTION.search(before_conjunction)
-                and not _owns_joined_experience([preceding, *joined[:-1]], field)
-            ):
-                return True
-
-    attribution_context = source[:start] if quoted else clause
-    before = re.split(r"[.!?;»”\n]", attribution_context)[-1].rstrip(' «„“"')
-    own_intro = _matching_heading(before, field) or re.match(
-        own_prefix_pattern, before, re.IGNORECASE
-    )
-    if _INDIRECT_SPEECH.search(before) and (
-        _REPORTED.search(before)
-        or not (own_intro or re.match(r"^\s*(?:я|мне|меня)\b", before, re.IGNORECASE))
-    ):
-        return True
-    return any(
-        re.match(r"\s*(?:,?\s+что\b|[:—–])", excerpt[verb.end() :], re.IGNORECASE)
-        for verb in _REPORTED.finditer(excerpt)
-    )
+    return candidate if _quote_span(text, candidate) else None
 
 
 def _section_for(start, end, sections):
@@ -406,6 +253,138 @@ def _section_for(start, end, sections):
     return matching
 
 
+def _sections(source):
+    quoted = [match.span() for match in _QUOTATION.finditer(source)]
+    sections = []
+    for match in _SECTION.finditer(source):
+        if any(start <= match.start() < end for start, end in quoted):
+            continue
+        prefix = source[: match.start()]
+        if (
+            not prefix.strip()
+            or re.search(r"[.!?;\n]\s*$", prefix)
+            or (
+                sections
+                and _INLINE_LABEL.fullmatch(match.group().strip())
+                and _INLINE_LABEL.fullmatch(sections[-1].group().strip())
+                and not re.search(r"(?:[:—–]|\b(?:что|будто))\s*$", prefix, re.IGNORECASE)
+            )
+            or (
+                sections
+                and sections[-1].lastgroup == "e"
+                and _direct_emotions(source[sections[-1].end() : match.start()])
+            )
+        ):
+            sections.append(match)
+    return sections
+
+
+def _source_scope(source, start, sections):
+    scope_start = 0
+    for section in sections:
+        if section.start() > start:
+            return source[scope_start : section.start()]
+        scope_start = section.end()
+    return source[scope_start:]
+
+
+def _direct_emotions(scope):
+    scope = scope.strip(" .!?\r\n\t")
+    if report := _DIRECT_EMOTION_ANSWER.fullmatch(scope):
+        scope = report["value"]
+    # This is a whole answer or one explicitly delimited slot, not a quoted substring.
+    if any(mark in scope for mark in '\n:«»„“”"—–'):
+        return []
+    return emotion_values(scope, named_only=True)
+
+
+def _allows_value(source, span, sections):
+    scope = _source_scope(source, span.start, sections).strip()
+    whole_scope = span.quote.strip(" .!?\t\r\n") == scope.strip(" .!?\t\r\n")
+    if span.field == "Э":
+        names = emotion_values(span.quote)
+        return bool(names) and all(name in _direct_emotions(scope) for name in names)
+    if span.field == "С":
+        values = [match.group().strip() for match in re.finditer(r"[^.!?\n]+", scope)]
+        return (
+            (whole_scope or span.quote.strip(" .!?\r\n\t") in values)
+            and not re.match(r"\s*(?:если бы|представим|допустим)\b", span.quote, re.IGNORECASE)
+            and not any(
+                match.start() <= span.start < match.end() for match in _QUOTATION.finditer(source)
+            )
+        )
+    if span.field == "М":
+        return _allows_thought(source, span, sections, scope, whole_scope)
+    if (
+        _COMPLEX_DIRECT_SCOPE.search(scope)
+        or _DEPENDENT_STATEMENT.search(scope)
+        or _REACTION_BOUNDARIES.search(scope.strip(" .!?"))
+        or _QUOTATION.search(scope)
+        or _is_emotional_sentence(scope)
+    ):
+        return False
+    if whole_scope:
+        return bool(
+            _OWN_EXPERIENCE.match(scope)
+            or _IMPLICIT_ACTION.match(scope)
+            or _BODY_REACTION.match(scope)
+            or _ADDRESSED_IMPERATIVE.match(scope)
+        )
+    return bool(
+        re.fullmatch(
+            r"я\s+" + re.escape(span.quote.strip(" .!?")), scope.strip(" .!?"), re.IGNORECASE
+        )
+    )
+
+
+def _allows_thought(source, span, sections, scope, whole_scope):
+    value = span.quote.strip(" .!?")
+    if _MISSING_THOUGHT.match(value):
+        return False
+    words = re.escape(value)
+    if re.fullmatch(
+        rf"(?:{_THOUGHT_INTRO})(?:\s*[:,—–]\s*|,?\s+что\s+)"
+        rf"[«„“\"]?{words}[»“”\"]?[.!?]*|"
+        rf"[«„“\"]{words}[»“”\"]\s*[,—– -]+(?:{_THOUGHT_ATTRIBUTION})[.!?]*",
+        scope,
+        re.IGNORECASE,
+    ):
+        return True
+    if _THOUGHT_REITERATION.match(scope):
+        return bool(
+            _DIRECT_THOUGHT.match(value)
+            and _THOUGHT_REITERATION.sub("", scope).strip(" .!?") == value
+        )
+    if (
+        _COMPLEX_DIRECT_SCOPE.search(scope)
+        or _DEPENDENT_STATEMENT.search(scope)
+        or _QUOTATION.search(scope)
+    ):
+        return False
+    if whole_scope:
+        return bool(
+            _section_for(span.start, span.end, sections) == "М" or _DIRECT_THOUGHT.match(value)
+        )
+    return any(
+        _DIRECT_THOUGHT.match(sentence)
+        and (
+            sentence == value
+            or (_THOUGHT_QUALIFIER.search(source[: span.start]) and sentence.endswith(value))
+        )
+        for sentence in (match.group().strip() for match in re.finditer(r"[^.!?\n]+", scope))
+    )
+
+
+def _emotion_in_thought_slot(source, span, sections):
+    scope = _source_scope(source, span.start, sections)
+    return (
+        _section_for(span.start, span.end, sections) == "М"
+        and not _COMPLEX_DIRECT_SCOPE.search(scope.strip())
+        and not _QUOTATION.search(scope)
+        and span.quote.strip(" .!?") in (item.strip() for item in re.split(r"[.!?]", scope))
+    )
+
+
 def _overlaps(span, occupied):
     return any(span.start < end and span.end > start for start, end in occupied)
 
@@ -417,24 +396,13 @@ def _is_emotional_sentence(quote):
     )
 
 
-def _thought_values(source, spans, sections, *, complete):
+def _thought_values(source, spans):
     thoughts = []
     for span in spans:
         lead = _THOUGHT_QUALIFIER.search(source[: span.start])
         start = lead.start() if lead else span.start
         text = source[start : span.end].lstrip(" .!?")
         thoughts.append((start, text))
-    if complete:
-        for match in re.finditer(r"[^.!?\n]+", source):
-            sentence = match.group().strip()
-            if (
-                _THOUGHT_SENTENCE.match(sentence)
-                and _section_for(match.start(), match.end(), sections) in {None, "М"}
-                and not clearly_ambiguous(sentence, "М")
-                and not _reported_excerpt(source, match.start(), match.end(), "М")
-                and not any(text.strip() in sentence for _, text in thoughts)
-            ):
-                thoughts.append((match.start(), sentence))
     return list(dict.fromkeys(value for _, value in sorted(thoughts)))
 
 
@@ -448,7 +416,7 @@ def _observe(updated, field, quote, noticed):
 def apply_story(draft, source, result, field, *, edit):
     """Apply grounded values for the active question and explicitly headed fields."""
     updated = draft.model_copy(deep=True)
-    sections = list(_SECTION.finditer(source))
+    sections = _sections(source)
     values = {}
     occupied = []
     noticed = {}
@@ -458,45 +426,39 @@ def apply_story(draft, source, result, field, *, edit):
     if not edit and primary != "Э" and (feeling := _FEELING_REPORT.search(source)):
         _observe(updated, "Э", feeling.group(), noticed)
     for value in result.values:
-        candidates = (
-            (span, _section_for(span.start, span.end, sections))
-            for span in _quote_spans(source, value)
-            if not _overlaps(span, occupied)
-        )
-        match = min(
-            ((span, section) for span, section in candidates if section in {None, value.field}),
-            key=lambda item: item[1] is None,
-            default=None,
-        )
-        if match is None:
-            if value.field == primary:
-                rejected = primary
+        span = _quote_span(source, value)
+        section = _section_for(span.start, span.end, sections) if span else None
+        if not span or _overlaps(span, occupied) or section not in {None, value.field}:
+            if value.field == primary or section == value.field:
+                rejected = rejected or value.field
             continue
-        span, section = match
         if value.field == "М" and _is_emotional_sentence(span.quote):
-            if section == "М" and not edit:
+            if not edit and _emotion_in_thought_slot(source, span, sections):
                 emotion_correction = span.quote
             else:
                 _observe(updated, "Э", span.quote, noticed)
             continue
         if value.field != primary and (edit or section != value.field):
-            if not edit:
+            if not edit and _allows_value(source, span, sections):
                 _observe(updated, value.field, span.quote, noticed)
             continue
-        if value.field == "Э" and not emotion_values(span.quote):
-            _observe(updated, "Э", span.quote, noticed)
+        if not _allows_value(source, span, sections):
+            if value.field == primary:
+                rejected = primary
             continue
         occupied.append((span.start, span.end))
         values.setdefault(value.field, []).append(span)
 
     if not edit:
         for observation in result.observations:
-            if observation.field != primary and next(_quote_spans(source, observation), None):
+            span = _quote_span(source, observation)
+            if observation.field != primary and span and _allows_value(source, span, sections):
                 _observe(updated, observation.field, observation.quote, noticed)
 
     for target, spans in values.items():
+        spans.sort(key=lambda span: span.start)
         if target == "М":
-            extracts = _thought_values(source, spans, sections, complete=field == "М")
+            extracts = _thought_values(source, spans)
         elif target == "Э":
             extracts = [emotion for span in spans for emotion in emotion_values(span.quote)]
         else:
@@ -522,8 +484,8 @@ def apply_story(draft, source, result, field, *, edit):
         and question.quote
         and _is_emotional_sentence(question.quote)
     ):
-        span = next(_quote_spans(source, question), None)
-        if span and _section_for(span.start, span.end, sections) == "М" and not edit:
+        span = _quote_span(source, question)
+        if span and not edit and _emotion_in_thought_slot(source, span, sections):
             emotion_correction = question.quote
         question = None
     if emotion_correction:
@@ -535,12 +497,22 @@ def apply_story(draft, source, result, field, *, edit):
     ):
         question = None
     if question and question.quote:
-        span = next(_quote_spans(source, question), None)
+        span = _quote_span(source, question)
         if (
             question.reason != "mixed"
             or span is None
             or len(question.quote) > 160
             or _overlaps(span, occupied)
+            or (
+                not emotion_correction
+                and not _allows_value(source, span, sections)
+                and not (
+                    question.field == "М"
+                    and _DIRECT_THOUGHT.match(question.quote)
+                    and source[: span.start].strip() == " ".join(updated.fields.get("С", []))
+                    and not source[span.end :].strip()
+                )
+            )
             or (
                 not emotion_correction
                 and _section_for(span.start, span.end, sections) not in {None, question.field}
@@ -559,7 +531,7 @@ def apply_story(draft, source, result, field, *, edit):
     ):
         question = None
     if question is None and rejected and rejected not in updated.fields:
-        question = Clarification(field=rejected, reason="missing")
+        question = Clarification(field=rejected, reason="scope")
     if question is None and field is not None and field not in values:
         question = Clarification(field=field, reason="missing")
     if question is None and field is None and updated.next_field:
@@ -577,7 +549,7 @@ def apply_story(draft, source, result, field, *, edit):
         fragments = ", ".join(
             f"«{quote}» ({_observation_label(label, quote)})" for label, quote in noticed.items()
         )
-        observation = f"Ещё вы упомянули {fragments}. Пока оставлю это вне карточки."
+        observation = f"В реплике также есть {fragments}. Пока оставлю это вне карточки."
         notice = "\n\n".join(filter(None, [notice, observation]))
     return updated, question, notice
 
@@ -593,12 +565,8 @@ def apply_confirmed_quote(draft, clarification):
         return False
     field = clarification.field
     additions = emotion_values(clarification.quote) if field == "Э" else [clarification.quote]
-    if not additions and field == "Э":
-        additions = [
-            match.group()
-            for word in re.finditer(r"[а-яё]+", clarification.quote, re.IGNORECASE)
-            if (match := _EMOTION_TERM.fullmatch(word.group()))
-        ]
+    if not additions and field == "Э" and _is_emotional_sentence(clarification.quote):
+        additions = [clarification.quote]
     if not additions:
         return False
     return draft.put(field, [*draft.fields.get(field, []), *additions])

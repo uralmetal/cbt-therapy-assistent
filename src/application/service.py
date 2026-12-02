@@ -10,6 +10,7 @@ from src.application.review import (
     YES,
     apply_confirmed_quote,
     apply_story,
+    clarification_text,
     emotion_values,
     thought_confirmation,
 )
@@ -24,7 +25,7 @@ from src.domain.dialogue import (
     verified_start_prefix,
 )
 from src.domain.events import Event, subject_key
-from src.domain.state import Claim, IncomingText, Presentation, SaveIntent
+from src.domain.state import Claim, IncomingText, PendingClarification, Presentation, SaveIntent
 
 HELP = (
     "Заполнение СМЭР приостановлено. При непосредственной угрозе обратитесь в местную "
@@ -310,6 +311,7 @@ class Diary:
                 values = [value.strip() for value in fields[field].splitlines() if value.strip()]
                 if not updated.put(field, values, manual=True):
                     raise ValueError("editor field is too long")
+            updated.review_fields()
             paused = state.paused_clarification
             if paused and updated.fields.get(paused.field) != draft.fields.get(paused.field):
                 state.paused_clarification = None
@@ -331,6 +333,18 @@ class Diary:
 
     def _expire(self, state):
         now = self.clock()
+        episode = state.draft.episode if state.draft else None
+        current = state.clarification
+        if (
+            current
+            and current.quote
+            and (not current.source_input_id or current.episode != episode)
+        ):
+            state.clarification = None
+            state.presentation = None
+        paused = state.paused_clarification
+        if paused and paused.quote and (not paused.source_input_id or paused.episode != episode):
+            state.paused_clarification = None
         if state.safety_claim and state.safety_claim.deadline <= now:
             self._skip_safety_input(state, state.safety_input, "unavailable")
             state.safety_claim = state.safety_input = None
@@ -411,7 +425,7 @@ class Diary:
         if action in {"quote_yes", "quote_no"} and draft and state.clarification:
             self._resolve_quote(state, action == "quote_yes")
         if action == "new" and draft is None:
-            state.draft = Draft(episode=str(uuid4()))
+            state.draft = Draft.new(str(uuid4()))
         if action == "discard":
             state.pending.pop(state.ordinary_input, None)
             state.ordinary_claim = state.ordinary_input = None
@@ -438,8 +452,22 @@ class Diary:
         if self.prompt_dialogue and action.startswith(("edit_", "accept_", "keep_")):
             return None, None, None, None
         if action == "skip" and draft.next_field:
-            draft.skip(state.clarification.field if state.clarification else draft.next_field)
+            field = (
+                draft.dialogue_field
+                if self.prompt_dialogue
+                else (state.clarification.field if state.clarification else draft.next_field)
+            )
+            if field:
+                draft.skip(field)
             state.clarification = None
+            if self.prompt_dialogue:
+                draft.clarification_attempted = None
+                draft.dialogue_field = draft.next_field
+                draft.dialogue_question = None
+                if draft.next_field is None:
+                    self._open_review(state)
+        if action == "review_fields" and not self.prompt_dialogue and draft.review:
+            draft.review_fields()
         if action == "cancel":
             return None, "cancel", None, None
         if action == "cancel_yes":
@@ -480,6 +508,7 @@ class Diary:
         if (
             action == "save"
             and draft.has_situation
+            and not draft.needs_fields_review
             and not state.ordinary_input
             and not draft.conflicts
             and not state.clarification
@@ -576,7 +605,7 @@ class Diary:
         return item.input_id
 
     def _open_story(self, state, item):
-        state.draft = Draft(episode=str(uuid4()))
+        state.draft = Draft.new(str(uuid4()))
         item.episode = state.draft.episode
         item.epoch = state.generation
         item.whole_story = True
@@ -791,16 +820,40 @@ class Diary:
                     )
                 )
             state.draft = updated
-            state.clarification = clarification if clarification and clarification.quote else None
+            actionable = clarification if clarification and clarification.quote else None
             missing = set(FIELDS) - updated.fields.keys() - updated.skipped
             thought_missing = field == "М" and "М" in missing
-            if thought_missing and not state.clarification:
-                state.clarification = thought_confirmation(text)
+            if (
+                thought_missing
+                and not actionable
+                and (not clarification or clarification.reason not in {"author", "scope"})
+            ):
+                actionable = thought_confirmation(text)
+            state.clarification = (
+                PendingClarification.bind(actionable, input_id, episode) if actionable else None
+            )
             if state.clarification:
                 updated.dialogue_field = state.clarification.field
                 updated.dialogue_question = None
             elif not missing:
                 self._open_review(state)
+            elif (
+                clarification
+                and clarification.field in missing
+                and (
+                    clarification.reason in {"author", "scope"}
+                    or current.clarification_attempted == clarification.field
+                )
+            ):
+                updated.dialogue_field = clarification.field
+                updated.clarification_attempted = clarification.field
+                if current.clarification_attempted == clarification.field:
+                    updated.dialogue_question = (
+                        "Можно ответить на вопрос в чате или перейти к итогу и открыть редактор. "
+                        + QUESTIONS[clarification.field]
+                    )
+                else:
+                    updated.dialogue_question = clarification_text(clarification)
             elif thought_missing:
                 updated.dialogue_field = "М"
                 updated.dialogue_question = (
@@ -824,6 +877,9 @@ class Diary:
                     )
                 updated.dialogue_field = selected
                 updated.dialogue_question = QUESTIONS[selected]
+
+            if updated.clarification_attempted in updated.fields:
+                updated.clarification_attempted = None
 
             updated.dialogue_question_verified = True
             updated.dialogue = [
@@ -922,8 +978,13 @@ class Diary:
                     if current.fields:
                         return "Сначала завершите текущую запись или подтвердите её отмену.", None
                     return "В рассказе несколько событий. Какое из них хотите разобрать?", None
-                state.draft, state.clarification, notice = apply_story(
+                state.draft, clarification, notice = apply_story(
                     current, content, result, field, edit=item.explicit_edit
+                )
+                state.clarification = (
+                    PendingClarification.bind(clarification, input_id, current.episode)
+                    if clarification
+                    else None
                 )
                 return notice, None
             if result.verdict == "other_episode":
@@ -962,6 +1023,7 @@ class Diary:
                 or draft.episode != intent.episode
                 or state.ordinary_input
                 or not draft.has_situation
+                or draft.needs_fields_review
                 or draft.conflicts
                 or state.clarification
             ):

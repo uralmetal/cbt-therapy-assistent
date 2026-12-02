@@ -84,6 +84,7 @@ class DialogueTurn(BaseModel):
 class Draft(BaseModel):
     episode: str
     version: int = 0
+    fields_reviewed: bool = False
     fields: dict[SmerField, list[str]] = Field(default_factory=dict)
     skipped: set[SmerField] = Field(default_factory=set)
     conflicts: dict[SmerField, list[str]] = Field(default_factory=dict)
@@ -94,6 +95,20 @@ class Draft(BaseModel):
     dialogue_question: str | None = None
     dialogue_question_verified: bool = False
     dialogue_field: SmerField | None = None
+    clarification_attempted: SmerField | None = None
+
+    @classmethod
+    def new(cls, episode: str) -> "Draft":
+        return cls(episode=episode, fields_reviewed=True)
+
+    @property
+    def needs_fields_review(self) -> bool:
+        return bool(self.fields) and not self.fields_reviewed
+
+    def review_fields(self) -> None:
+        if not self.fields_reviewed:
+            self.fields_reviewed = True
+            self.version += 1
 
     @property
     def next_field(self) -> SmerField | None:

@@ -127,7 +127,7 @@ def app_factory():
         key,
         uat_run=uat_run,
         free_text_review=free_text_review == "1",
-        story_review=story_review == "1" or prompt_dialogue == "1",
+        story_review=story_review == "1" or prompt_dialogue == "1" or free_text_review == "1",
         prompt_dialogue=prompt_dialogue == "1",
     )
     probe_id = os.environ.get("CBT_RENDER_PROBE_ID", "").strip()

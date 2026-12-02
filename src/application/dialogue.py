@@ -91,7 +91,7 @@ def route_text(state, text, new_episode, *, story_review=False):
     if start:
         if draft:
             return "Сначала сохраните или отмените текущую запись.", None
-        state.draft = draft = Draft(episode=new_episode)
+        state.draft = draft = Draft.new(new_episode)
         text = text[start.end() :].lstrip(" .,:—")
         if not text:
             return None, None
@@ -161,7 +161,7 @@ def route_text(state, text, new_episode, *, story_review=False):
                 return QUESTIONS[field], None
         values = {field: [value] for field, value in fields.items()}
         if story_review and "Э" in fields:
-            emotions = emotion_values(fields["Э"])
+            emotions = emotion_values(fields["Э"], named_only=True)
             if emotions:
                 values["Э"] = emotions
             else:
@@ -264,8 +264,12 @@ def reply_for(state, notice=None, mode=None, *, free_text_review=False, prompt_d
                 ]
             )
         actions += [(f"Правка {field}", f"edit_{FIELDS.index(field)}") for field in FIELDS]
+        if draft.needs_fields_review and not state.ordinary_input and not state.clarification:
+            actions.insert(0, ("Подтвердить прежние поля", "review_fields"))
+            text.insert(0, "Проверьте значения из прежней версии черновика.")
         if (
             draft.has_situation
+            and not draft.needs_fields_review
             and not state.ordinary_input
             and not draft.conflicts
             and not state.clarification
@@ -291,7 +295,9 @@ def prompt_reply(state, notice):
         actions = [("Изменить", "editor"), ("Отменить", "cancel")]
         if not draft.complete and not state.ordinary_input:
             actions.insert(1, ("Вернуться к диалогу", "resume_dialogue"))
-        if draft.has_situation and not draft.conflicts and not state.clarification:
+        if draft.needs_fields_review:
+            notice = "Проверьте прежние поля. Откройте «Изменить» и примените проверенные значения."
+        elif draft.has_situation and not draft.conflicts and not state.clarification:
             actions.insert(0, ("Сохранить", "save"))
         else:
             notice = "Добавьте ситуацию, чтобы сохранить карточку."
@@ -312,6 +318,12 @@ def prompt_reply(state, notice):
         actions[:0] = [("Подтвердить", "quote_yes"), ("Пропустить фрагмент", "quote_no")]
     elif draft.dialogue_question and draft.dialogue_question_verified:
         text = draft.dialogue_question
+        if (
+            draft.clarification_attempted
+            and draft.clarification_attempted != "С"
+            and draft.dialogue_field == draft.clarification_attempted
+        ):
+            actions.insert(1, ("Пропустить поле", "skip"))
     elif draft.fields and draft.next_field:
         if (
             draft.dialogue_field not in FIELDS

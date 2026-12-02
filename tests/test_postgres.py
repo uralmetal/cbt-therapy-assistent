@@ -7,6 +7,7 @@ from uuid import uuid4
 import httpx
 import psycopg
 import pytest
+from conftest import quoted_value
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
@@ -379,14 +380,14 @@ async def test_same_account_rehearsal_requires_operator_and_preserves_halted_run
 async def test_story_proposal_survives_postgres_restart(session, postgres):
     from unittest.mock import AsyncMock
 
-    from src.domain.review import QuotedValue, StartIntent, StoryExtraction
+    from src.domain.review import StartIntent, StoryExtraction
 
     text = "В придуманном городе остановился трамвай."
     session.model.route_start = AsyncMock(return_value=StartIntent(kind="suggest", prefix=""))
     session.model.extract_story = AsyncMock(
         return_value=StoryExtraction(
             other_episode=False,
-            values=[QuotedValue(field="С", quote=text)],
+            values=[quoted_value(field="С", quote=text)],
             clarification=None,
         )
     )
@@ -420,14 +421,14 @@ async def test_story_proposal_survives_postgres_restart(session, postgres):
 async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, postgres):
     from unittest.mock import AsyncMock
 
-    from src.domain.review import DialogueExtraction, QuotedValue
+    from src.domain.review import DialogueExtraction
 
     situation = "На станции отменили поезд."
     question = "Какую эмоцию вы заметили?"
     session.model.converse = AsyncMock(
         return_value=DialogueExtraction(
             other_episode=False,
-            values=[QuotedValue(field="С", quote=situation)],
+            values=[quoted_value(field="С", quote=situation)],
             clarification=None,
             question=question,
             question_field="Э",
@@ -677,6 +678,12 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
         pytest.param("Э", "Я не ощутил - досаду.", "досаду", None, id="rv016-ascii-dash"),
         pytest.param("Э", "Я совсем не ощущал – досаду.", "досаду", None, id="rv016-en-dash"),
         pytest.param(
+            "Э", "Я не почувствовал тогда — досаду.", "досаду", None, id="rv016-after-adverb"
+        ),
+        pytest.param(
+            "Э", "Я не испытывал в тот момент — досаду.", "досаду", None, id="rv016-after-time"
+        ),
+        pytest.param(
             "Э", "Я почувствовал — досаду.", "досаду", "досаду", id="rv016-positive-direct"
         ),
         pytest.param(
@@ -699,6 +706,20 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
             "досаду",
             "досаду",
             id="rv016-positive-separate-clause",
+        ),
+        pytest.param(
+            "Э",
+            "Я сначала ничего не почувствовал — потом почувствовал досаду.",
+            "досаду",
+            "досаду",
+            id="rv017-implicit-subject",
+        ),
+        pytest.param(
+            "Э",
+            "Я сначала ничего не почувствовал — потом я почувствовал досаду.",
+            "досаду",
+            "досаду",
+            id="rv017-explicit-subject",
         ),
         pytest.param(
             "Э", "В 12:30 я почувствовал досаду.", "досаду", "досаду", id="rv013-clock-time"
@@ -738,17 +759,19 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
             None,
         ),
         ("М", "Пассажир подумал, что я опоздаю. Я ничего не подумал.", "опоздаю", None),
-        (
+        pytest.param(
             "Р",
             "Сел на скамейку и проверил расписание.",
             "проверил расписание",
             "проверил расписание",
+            id="reaction-coordinated",
         ),
-        (
+        pytest.param(
             "Р",
             "Пассажир проверил расписание, а я сел на скамейку.",
             "сел на скамейку",
             "сел на скамейку",
+            id="reaction-separate-speakers",
         ),
         ("М", "Мне показалось, что я опоздаю.", "я опоздаю", "я опоздаю"),
         (
@@ -767,28 +790,53 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
     ],
 )
 async def test_pg_saved_experience_requires_ownership_and_consistent_label(
-    session, postgres, field, reply, quote, expected
+    session, postgres, field, reply, quote, expected, request
 ):
     from unittest.mock import AsyncMock
 
-    from src.domain.review import DialogueExtraction, QuotedValue
+    from src.domain.review import DialogueExtraction
 
     situation = "На станции отменили поезд."
+    requires_clarification = request.node.callspec.id in {
+        "rv001-colon-owned",
+        "rv001-comma-own-introduction",
+        "rv014-owned-dash",
+        "rv014-after-closed-quote",
+        "rv014-new-sentence",
+        "rv015-own-speech",
+        "rv015-own-writing",
+        "rv015-no-inner-dash",
+        "rv015-later-own-first-person",
+        "rv016-positive-not-only",
+        "rv016-positive-other-emotion",
+        "rv016-positive-separate-clause",
+        "rv017-implicit-subject",
+        "rv017-explicit-subject",
+        "reaction-coordinated",
+        "reaction-separate-speakers",
+    }
     session.model.converse = AsyncMock(
         side_effect=[
             DialogueExtraction(
                 other_episode=False,
-                values=[QuotedValue(field="С", quote=situation)],
+                values=[quoted_value(field="С", quote=situation)],
                 clarification=None,
                 question=None,
                 question_field=field,
             ),
             DialogueExtraction(
                 other_episode=False,
-                values=[QuotedValue(field=field, quote=quote)],
+                values=[quoted_value(field, quote, reply)],
                 clarification=None,
                 question=None,
                 question_field="Р" if field == "Э" else "Э",
+            ),
+            DialogueExtraction(
+                other_episode=False,
+                values=[quoted_value(field, quote)],
+                clarification=None,
+                question=None,
+                question_field=None,
             ),
         ]
     )
@@ -799,8 +847,22 @@ async def test_pg_saved_experience_requires_ownership_and_consistent_label(
     session.diary.story_review = session.diary.prompt_dialogue = True
     try:
         await session.say(f"Начать запись. {situation}")
+        async with store.transaction(session.subject(1)) as tx:
+            episode = tx.state.draft.episode
         await session.say(reply)
         assert "Подтвердить" not in session.chat.latest()[3]
+        if requires_clarification:
+            async with store.transaction(session.subject(1)) as tx:
+                draft = tx.state.draft
+                assert draft.fields == {"С": [situation]}
+                assert draft.dialogue_field == field
+                assert draft.episode == episode
+            question = session.chat.latest()[2]
+            assert "сами" in question
+            await session.press("К итогу")
+            await session.press("Вернуться к диалогу")
+            assert session.chat.latest()[2] == question
+            await session.say(expected)
         pending_field = None
         if expected is None:
             async with store.transaction(session.subject(1)) as tx:
@@ -812,6 +874,7 @@ async def test_pg_saved_experience_requires_ownership_and_consistent_label(
             (fields,) = await cursor.fetchone()
         assert fields.get(field) == ([expected] if expected else None)
         assert fields["С"] == [situation]
+        assert session.model.converse.await_count == (3 if requires_clarification else 2)
         if expected is None:
             assert pending_field == field
     finally:
@@ -932,7 +995,7 @@ async def test_release_probe_checks_live_path_contract(postgres, session, caplog
     import logging
     from unittest.mock import AsyncMock
 
-    from src.domain.review import DialogueExtraction, QuotedValue
+    from src.domain.review import DialogueExtraction
     from src.infrastructure.render_probe import SAFETY_FIXTURE, run_prompt_render_probe
 
     session.model.safety_results[SAFETY_FIXTURE] = True
@@ -941,7 +1004,7 @@ async def test_release_probe_checks_live_path_contract(postgres, session, caplog
             DialogueExtraction(
                 other_episode=False,
                 values=[
-                    QuotedValue(
+                    quoted_value(
                         field="С", quote="В придуманном городе на учебной станции отменили поезд."
                     )
                 ],
@@ -952,10 +1015,10 @@ async def test_release_probe_checks_live_path_contract(postgres, session, caplog
             DialogueExtraction(
                 other_episode=False,
                 values=[
-                    QuotedValue(field="С", quote="В учебном городе автобус уехал."),
-                    QuotedValue(field="М", quote="Опоздаю."),
-                    QuotedValue(field="Э", quote="досада"),
-                    QuotedValue(field="Р", quote="Проверил расписание."),
+                    quoted_value(field="С", quote="В учебном городе автобус уехал."),
+                    quoted_value(field="М", quote="Опоздаю."),
+                    quoted_value(field="Э", quote="досада"),
+                    quoted_value(field="Р", quote="Проверил расписание."),
                 ],
                 clarification=None,
                 question=None,
