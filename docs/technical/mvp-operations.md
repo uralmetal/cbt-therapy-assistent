@@ -4,12 +4,12 @@
 
 | Назначение | Источник приложения и Blueprint | Ресурсы |
 | --- | --- | --- |
-| Ревью Functional MVP | `feature/functional-mvp`, [render.yaml](../../render.yaml) | Существующий [сервис Render](https://dashboard.render.com/web/srv-dc6n245g1s2s73d45hjg), отдельный [проект Supabase](https://supabase.com/dashboard/project/wiyhewtjwhmttpeqmgwk), `@CBT_therapy_assistent_bot` |
-| Production | защищённая `main`, [render.production.yaml](../../render.production.yaml) | Новый сервис `cbt-therapy-assistent-production` в проекте **CBT Therapy Assistent → Production** с собственным Telegram-ботом, Supabase и проектом Gemini |
+| Production | защищённая `main`, [render.yaml](../../render.yaml) | Действующий [сервис Render](https://dashboard.render.com/web/srv-dc6n245g1s2s73d45hjg), [проект Supabase](https://supabase.com/dashboard/project/wiyhewtjwhmttpeqmgwk), `@CBT_therapy_assistent_bot` |
+| Стенд ревью | рабочая ветка | Отдельный сервис будет создан позже. |
 
-Оба сервиса привязаны к своим веткам, выкладка приложения запускается вручную. При подключении нового Blueprint убедитесь, что выключены автосинхронизация Blueprint и PR previews. `autoDeployTrigger: "off"` отключает автоматическую выкладку кода. Синхронизация шаблона управляется отдельно. У production сейчас подготовлен шаблон, создание ресурсов выполняется в ходе первого выпуска. [Blueprints Render](https://render.com/docs/infrastructure-as-code#setup) · [Выкладка Render](https://render.com/docs/deploys).
+По решению владельца текущий сервис и его интеграции используются для production. Сохраняются существующие параметры допуска и синтетического режима. Автоматическая выкладка выключена через `autoDeployTrigger: "off"`. Автосинхронизация Blueprint управляется отдельно. После синхронизации проверьте фактическую ветку сервиса и SHA выкладки в Render. [Выкладка Render](https://render.com/docs/deploys).
 
-## Подготовка первого production-окружения
+## Подготовка отдельного окружения в будущем
 
 1. Создайте выделенного бота через [BotFather](https://t.me/BotFather), отдельный проект Supabase и отдельный проект/ключ Gemini. Согласуйте список допущенных аккаунтов, профиль синтетических данных и доступность модели на выбранном тарифе. Исходящие запросы к Gemini ограничены по проекту и модели. [Квоты Gemini](https://ai.google.dev/gemini-api/docs/rate-limits).
 2. В production Supabase создайте роль `cbt_runtime` с LOGIN без административных прав. Задайте пароль через защищённую сессию `psql` командой `\password cbt_runtime`. Используйте отдельную строку соединения мигратора. При отсутствии direct IPv6 подходит Session Pooler. Обе строки соединения используют `sslmode=verify-full` и доверенный корневой сертификат проекта. [Подключение Supabase](https://supabase.com/docs/guides/database/connecting-to-postgres).
@@ -58,7 +58,7 @@ PY
 ## Проверка и выкатка
 
 1. Убедитесь, что в PR зелёный job **Functional MVP tests**. Проверьте стенд и обсудите новый контур перед объединением PR в `main`. После merge зафиксируйте фактический SHA `main` и дождитесь проверки этого коммита. Release-проверки описаны в [Git workflow](git-workflow.md).
-2. Убедитесь, что нужная версия схемы применена в production, а сервис привязан к `main`. Первый запуск выполняет Blueprint. Для дальнейших выпусков в production выберите **Deploy specific commit** с проверенным SHA из `main`.
+2. Убедитесь, что нужная версия схемы применена в production, а сервис привязан к `main`. Для выпусков на действующий production-сервис выберите **Deploy specific commit** с проверенным SHA из `main`.
 3. Проверьте версии и SHA-256 миграций командой `uv run --locked python -m src.main check-schema` с ограниченной `DATABASE_URL`. Целевой набор — 0001–0004. HTTP 200 отражает совместимость работы схемы. Сверьте SHA в Render Deploys, состояние `Live`, HTTP 200 от `/healthz` и строку `Telegram webhook verified by Bot API`. Сверьте, что боты ревью и production указывают на свои URL. Приложение прекращает запуск, если токен относится к другому боту или тот уже направляет обновления на другой URL.
 4. С отдельного допущенного production-аккаунта пройдите сокращённый [UAT](../product/uat-functional-mvp.md). Проверьте первый вход и примеры, создание черновика с Gemini, возврат из частичного итога, клиентский редактор, Save и повторный `/start`. Выберите вымышленные реплики. Сохраните краткий результат без персональных данных.
 5. Если нужно подтвердить Gemini и PostgreSQL без Telegram-сообщений, настройте уникальный `CBT_RENDER_PROBE_ID` для запуска отдельной инструментальной пробы. Она использует два виртуальных субъекта и реальный Gemini. В логах `Prompt release smoke` видны обычная обработка, восстановление, редактор, safety, Save, онбординг и изоляция. Повторный запуск приложения с тем же ID проверяет сохранённый Save и черновик в строке `Prompt release restart` без повторных вызовов Gemini. Зафиксируйте результаты по проверяемому SHA. Это дополнительная проверка, отдельно от клиентского smoke.
