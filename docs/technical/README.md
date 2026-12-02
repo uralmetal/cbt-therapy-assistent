@@ -10,3 +10,4 @@
 - [Обработка второй независимой проверки](re-review-remediation.md)
 - [Обработка третьей независимой проверки](re-review-remediation-cycle-3.md)
 - [Обработка четвёртой независимой проверки](re-review-remediation-cycle-4.md)
+- [Обработка пятой независимой проверки](re-review-remediation-cycle-5.md)
