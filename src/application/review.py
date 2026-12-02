@@ -55,7 +55,13 @@ _OWN_EXPERIENCE = re.compile(
 )
 _JOINED_CLAUSE = re.compile(r",|\s+(?:и|но|а|затем|потом)\s+", re.IGNORECASE)
 _DEPENDENT_CLAUSE = re.compile(r"\b(?:что|будто|как)\b", re.IGNORECASE)
-_IMPLICIT_ACTION = re.compile(r"^(?:не\s+)?[а-яё]{2,}л(?:а|и|о|ся|ась|ись|ось)?\b", re.IGNORECASE)
+# A general past-tense suffix is not enough to distinguish a predicate from a name.
+_IMPLICIT_ACTION = re.compile(
+    r"^(?:не\s+)?(?:(?:сел|встал|сжал|разжал|проверил|посмотрел|замолчал|"
+    r"заплакал|выдохнул|вздохнул|ответил|вытер|почувствовал|испытал|"
+    r"покраснел|замер|пош[её]л|уш[её]л)[аио]?|[а-яё]{2,}л(?:ся|ась|ись|ось))\b",
+    re.IGNORECASE,
+)
 _SECTION = re.compile(
     r"(?<!\w)(?:(?P<s>с(?=\s*:)|(?:у меня произошла следующая )?ситуация|"
     r"случилась такая ситуация)|"
