@@ -48,6 +48,14 @@ _EXPERIENCE_LEAD = re.compile(
     r"было|стало|возникл[аио]?|чувство|и)\s+)*",
     re.IGNORECASE,
 )
+_OWN_EXPERIENCE = re.compile(
+    r"^(?:(?:вчера|сегодня|тогда|сначала|сразу|затем|потом|в (?:тот|этот) момент)\s+)*"
+    r"(?:я|мне|меня|у меня|мною)\b",
+    re.IGNORECASE,
+)
+_JOINED_CLAUSE = re.compile(r",|\s+(?:и|но|а|затем|потом)\s+", re.IGNORECASE)
+_DEPENDENT_CLAUSE = re.compile(r"\b(?:что|будто|как)\b", re.IGNORECASE)
+_IMPLICIT_ACTION = re.compile(r"^(?:не\s+)?[а-яё]{2,}л(?:а|и|о|ся|ась|ись|ось)?\b", re.IGNORECASE)
 _SECTION = re.compile(
     r"(?<!\w)(?:(?P<s>с(?=\s*:)|(?:у меня произошла следующая )?ситуация|"
     r"случилась такая ситуация)|"
@@ -210,12 +218,26 @@ def _matching_heading(prefix, field):
     )
 
 
+def _owns_joined_experience(parts, field):
+    owned = True
+    for part in parts:
+        text = _SECTION.split(part)[-1].strip()
+        if _OWN_EXPERIENCE.match(text):
+            owned = True
+        elif text and not (
+            _IMPLICIT_ACTION.match(text)
+            or _EXPERIENCE_LEAD.fullmatch(text + " ")
+            or (field == "Э" and emotion_values(text, named_only=True))
+        ):
+            owned = False
+    return owned
+
+
 def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
     excerpt = source[start:end]
     clause = re.split(r"[.!?;\n]", source[:start])[-1]
-    before_conjunction = re.split(r",|\s+(?:и|но|а|затем|потом)\s+", clause, flags=re.IGNORECASE)[
-        -1
-    ]
+    preceding, *joined = _JOINED_CLAUSE.split(clause)
+    before_conjunction = joined[-1] if joined else preceding
     subordinate = re.match(r"\s*(?:что|будто)\b", before_conjunction, re.IGNORECASE)
     attributed = clause if subordinate else before_conjunction
     attributed = _SECTION.split(attributed)[-1]
@@ -260,11 +282,33 @@ def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
         if _REPORTED.search(before) and not reiterated:
             return True
         quoted = True
-    lead = _SECTION.split(before_conjunction)[-1].strip()
-    if field in {"Э", "Р"} and not quoted and lead and not _EXPERIENCE_LEAD.fullmatch(lead + " "):
-        return True
     if reiteration and start == reiteration.end():
         return False
+    if not quoted:
+        if dependent := _DEPENDENT_CLAUSE.search(clause):
+            owner = _SECTION.split(clause[: dependent.start()])[-1].strip(" ,")
+            if owner and not _OWN_EXPERIENCE.match(owner):
+                return True
+            complement = clause[dependent.end() :].strip()
+            if (
+                field in {"Э", "Р"}
+                and complement
+                and not (
+                    _OWN_EXPERIENCE.match(complement)
+                    or _EXPERIENCE_LEAD.fullmatch(complement + " ")
+                )
+            ):
+                return True
+        lead = _SECTION.split(before_conjunction)[-1].strip()
+        if field in {"Э", "Р"} and not _OWN_EXPERIENCE.match(lead):
+            if lead and not _EXPERIENCE_LEAD.fullmatch(lead + " "):
+                return True
+            if (
+                joined
+                and not _SECTION.search(before_conjunction)
+                and not _owns_joined_experience([preceding, *joined[:-1]], field)
+            ):
+                return True
 
     before = re.split(r"[.!?;»”\n]", source[:start])[-1].rstrip(' «„“"')
     own_intro = _matching_heading(before, field) or re.match(
