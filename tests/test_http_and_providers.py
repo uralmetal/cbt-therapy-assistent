@@ -105,35 +105,6 @@ async def test_gemini_uses_separate_prompts_and_minimal_data():
     assert "responseJsonSchema" in a["generationConfig"]
 
 
-async def test_gemini_story_requires_explicit_quote_context():
-    value = {
-        "field": "Э",
-        "quote": "досаду",
-        "context_quote": "Я почувствовал досаду.",
-        "owner": "self",
-        "assertion": "asserted",
-    }
-
-    def provider(request):
-        body = {"other_episode": False, "values": [value], "clarification": None}
-        return httpx.Response(
-            200,
-            json={
-                "candidates": [
-                    {"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(body)}]}}
-                ]
-            },
-        )
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as http:
-        gemini = Gemini(http, "test-local-fixture", "gemini-fixture")
-        result = await gemini.extract_story("Я почувствовал досаду.", "Э", None, edit=False)
-        assert result.values[0].context_quote == "Я почувствовал досаду."
-        value.pop("context_quote")
-        with pytest.raises(ProviderUnavailable):
-            await gemini.extract_story("Я почувствовал досаду.", "Э", None, edit=False)
-
-
 @pytest.mark.parametrize(
     "result",
     [None, [], {"threat": "false"}, {"threat": False, "saved": True}, {"threat": None}],

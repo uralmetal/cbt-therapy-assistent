@@ -4,19 +4,6 @@ from copy import deepcopy
 
 import pytest
 
-from src.domain.review import QuotedValue
-
-
-def quoted_value(field, quote, context_quote=None):
-    return QuotedValue(
-        field=field,
-        quote=quote,
-        context_quote=context_quote or quote,
-        owner="not_applicable" if field == "С" else "self",
-        assertion="asserted",
-    )
-
-
 from src.application.ports import ProviderUnavailable, StorageUnavailable
 from src.application.service import Diary
 from src.domain.dialogue import Extraction
