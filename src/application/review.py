@@ -50,11 +50,13 @@ _EXPERIENCE_LEAD = re.compile(
 )
 _OWN_EXPERIENCE = re.compile(
     r"^(?:(?:вчера|сегодня|тогда|сначала|сразу|затем|потом|в (?:тот|этот) момент)\s+)*"
+    r"(?:(?:после|до|во время)\s+(?:[а-яё-]+\s+){1,6}|(?:в|около)\s+\d{1,2}:\d{2}\s+)?"
     r"(?:я|мне|меня|у меня|мною)\b",
     re.IGNORECASE,
 )
 _JOINED_CLAUSE = re.compile(r",|\s+(?:и|но|а|затем|потом)\s+", re.IGNORECASE)
 _DEPENDENT_CLAUSE = re.compile(r"\b(?:что|будто|как)\b", re.IGNORECASE)
+_ATTRIBUTION_BOUNDARY = re.compile(r"(?<!\d):|:(?!\d)|(?<=\s)[—–](?=\s)")
 # A general past-tense suffix is not enough to distinguish a predicate from a name.
 _IMPLICIT_ACTION = re.compile(
     r"^(?:не\s+)?(?:(?:сел|встал|сжал|разжал|проверил|посмотрел|замолчал|"
@@ -241,16 +243,21 @@ def _owns_joined_experience(parts, field):
 
 def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
     excerpt = source[start:end]
-    clause = re.split(r"[.!?;\n]", source[:start])[-1]
+    sentence = re.split(r"[.!?;\n]", source[:start])[-1]
+    boundaries = list(_ATTRIBUTION_BOUNDARY.finditer(sentence))
+    introduction, clause = "", sentence
+    if boundaries:
+        # A detached clause needs its own context. Do not look past its immediate introduction.
+        boundary = boundaries[-1].end()
+        previous = boundaries[-2].end() if len(boundaries) > 1 else 0
+        introduction, clause = sentence[previous:boundary], sentence[boundary:]
     preceding, *joined = _JOINED_CLAUSE.split(clause)
     before_conjunction = joined[-1] if joined else preceding
     subordinate = re.match(r"\s*(?:что|будто)\b", before_conjunction, re.IGNORECASE)
     attributed = clause if subordinate else before_conjunction
     attributed = _SECTION.split(attributed)[-1]
     spoken_reaction = (
-        field == "Р"
-        and _matching_heading(before_conjunction, field)
-        and _ADDRESSED_IMPERATIVE.match(excerpt)
+        field == "Р" and _matching_heading(sentence, field) and _ADDRESSED_IMPERATIVE.match(excerpt)
     )
     if _DROPPED_NEGATION.search(before_conjunction) or (
         not spoken_reaction
@@ -291,6 +298,12 @@ def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
     if reiteration and start == reiteration.end():
         return False
     if not quoted:
+        if (
+            introduction
+            and not _matching_heading(introduction, field)
+            and (_REPORTED.search(introduction) or not _OWN_EXPERIENCE.match(introduction.strip()))
+        ):
+            return True
         if dependent := _DEPENDENT_CLAUSE.search(clause):
             owner = _SECTION.split(clause[: dependent.start()])[-1].strip(" ,")
             if owner and not _OWN_EXPERIENCE.match(owner):
