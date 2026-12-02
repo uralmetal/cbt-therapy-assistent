@@ -56,7 +56,7 @@ _OWN_EXPERIENCE = re.compile(
 )
 _JOINED_CLAUSE = re.compile(r",|\s+(?:и|но|а|затем|потом)\s+", re.IGNORECASE)
 _DEPENDENT_CLAUSE = re.compile(r"\b(?:что|будто|как)\b", re.IGNORECASE)
-_ATTRIBUTION_BOUNDARY = re.compile(r"(?<!\d):|:(?!\d)|(?<=\s)[—–](?=\s)")
+_ATTRIBUTION_BOUNDARY = re.compile(r"(?<!\d):|:(?!\d)|[—–]|(?<=\s)-|-(?=\s)")
 # A general past-tense suffix is not enough to distinguish a predicate from a name.
 _IMPLICIT_ACTION = re.compile(
     r"^(?:не\s+)?(?:(?:сел|встал|сжал|разжал|проверил|посмотрел|замолчал|"
@@ -298,10 +298,15 @@ def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
     if reiteration and start == reiteration.end():
         return False
     if not quoted:
+        direct_intro = _JOINED_CLAUSE.split(introduction)[-1].lstrip()
         if (
             introduction
             and not _matching_heading(introduction, field)
-            and (_REPORTED.search(introduction) or not _OWN_EXPERIENCE.match(introduction.strip()))
+            and (
+                _REPORTED.search(direct_intro)
+                or _DEPENDENT_CLAUSE.search(direct_intro)
+                or not _OWN_EXPERIENCE.match(direct_intro)
+            )
         ):
             return True
         if dependent := _DEPENDENT_CLAUSE.search(clause):
@@ -329,7 +334,8 @@ def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
             ):
                 return True
 
-    before = re.split(r"[.!?;»”\n]", source[:start])[-1].rstrip(' «„“"')
+    attribution_context = source[:start] if quoted else clause
+    before = re.split(r"[.!?;»”\n]", attribution_context)[-1].rstrip(' «„“"')
     own_intro = _matching_heading(before, field) or re.match(
         own_prefix_pattern, before, re.IGNORECASE
     )

@@ -516,6 +516,33 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
             "Э", "Я видел — пассажир почувствовал досаду.", "досаду", None, id="rv001-dash"
         ),
         pytest.param(
+            "Э", "Я видел - пассажир почувствовал досаду.", "досаду", None, id="rv001-ascii-dash"
+        ),
+        pytest.param(
+            "Э", "Я видел—пассажир почувствовал досаду.", "досаду", None, id="rv001-unspaced-dash"
+        ),
+        pytest.param(
+            "Э",
+            "Я сидел рядом, пассажир сообщил: я почувствовал досаду.",
+            "досаду",
+            None,
+            id="rv001-comma-introduction",
+        ),
+        pytest.param(
+            "Э",
+            "Я услышал, как пассажир сообщил: я почувствовал досаду.",
+            "досаду",
+            None,
+            id="rv001-dependent-introduction",
+        ),
+        pytest.param(
+            "Э",
+            "Пассажир ответил, а я заметил: досаду.",
+            "досаду",
+            "досаду",
+            id="rv001-comma-own-introduction",
+        ),
+        pytest.param(
             "Э",
             "Я слушал: пассажир сообщил: я почувствовал досаду.",
             "досаду",
