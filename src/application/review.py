@@ -1,4 +1,5 @@
 import re
+from itertools import pairwise
 
 from src.domain.dialogue import FIELDS, QUESTIONS, Draft, Span, clearly_ambiguous
 from src.domain.review import Clarification
@@ -241,19 +242,38 @@ def _owns_joined_experience(parts, field):
     return owned
 
 
-def _inside_reported_clause(sentence, boundaries):
-    """Keep the reporting introduction in scope across internal punctuation."""
+def _owns_introduction(introduction, field):
+    if _matching_heading(introduction, field):
+        return True
+    clause = _JOINED_CLAUSE.split(introduction)[-1].lstrip()
+    return bool(_OWN_EXPERIENCE.match(clause) and not _DEPENDENT_CLAUSE.search(clause))
+
+
+def _inside_other_speaker_clause(sentence, boundaries, field):
+    """Keep a detached first-person clause attached to its introducing speaker."""
     quotations = [match.span() for match in _QUOTATION.finditer(sentence)]
+    boundaries = [
+        boundary
+        for boundary in boundaries
+        if not any(start <= boundary.start() < end for start, end in quotations)
+    ]
     clause_start = 0
-    for boundary in boundaries:
-        if any(start <= boundary.start() < end for start, end in quotations):
-            continue
-        introduction = _JOINED_CLAUSE.split(sentence[clause_start : boundary.start()])[-1]
+    for boundary, next_boundary in pairwise(boundaries):
+        introduction = sentence[clause_start : boundary.end()]
         clause_start = boundary.end()
-        if not _REPORTED.search(introduction):
+        if _owns_introduction(introduction, field):
             continue
-        # A delimited quotation followed by the narrator's own clause can end the report.
-        if not _QUOTATION.match(sentence[clause_start:].lstrip()):
+        # A closed quotation ends its own speech without binding the following clause.
+        if _QUOTATION.match(sentence[clause_start:].lstrip()):
+            continue
+        continuation = sentence[clause_start : next_boundary.start()]
+        parts = (part.strip() for part in _JOINED_CLAUSE.split(continuation) if part.strip())
+        if _REPORTED.search(introduction) or any(
+            _OWN_EXPERIENCE.match(part)
+            or _IMPLICIT_ACTION.match(part)
+            or _EXPERIENCE_LEAD.fullmatch(part + " ")
+            for part in parts
+        ):
             return True
     return False
 
@@ -264,7 +284,7 @@ def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
     boundaries = list(_ATTRIBUTION_BOUNDARY.finditer(sentence))
     introduction, clause = "", sentence
     if boundaries:
-        if len(boundaries) > 1 and _inside_reported_clause(sentence, boundaries):
+        if len(boundaries) > 1 and _inside_other_speaker_clause(sentence, boundaries, field):
             return True
         # Use the immediate introduction to validate a detached clause locally.
         boundary = boundaries[-1].end()
@@ -317,16 +337,7 @@ def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
     if reiteration and start == reiteration.end():
         return False
     if not quoted:
-        direct_intro = _JOINED_CLAUSE.split(introduction)[-1].lstrip()
-        if (
-            introduction
-            and not _matching_heading(introduction, field)
-            and (
-                _REPORTED.search(direct_intro)
-                or _DEPENDENT_CLAUSE.search(direct_intro)
-                or not _OWN_EXPERIENCE.match(direct_intro)
-            )
-        ):
+        if introduction and not _owns_introduction(introduction, field):
             return True
         if dependent := _DEPENDENT_CLAUSE.search(clause):
             owner = _SECTION.split(clause[: dependent.start()])[-1].strip(" ,")

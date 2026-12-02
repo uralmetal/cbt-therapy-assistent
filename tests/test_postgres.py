@@ -594,6 +594,78 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
             id="rv014-new-sentence",
         ),
         pytest.param(
+            "Э",
+            "Пассажир объяснил: я почувствовал — досаду.",
+            "досаду",
+            None,
+            id="rv014-explained",
+        ),
+        pytest.param(
+            "Э",
+            "Пассажир признался: я почувствовал — досаду.",
+            "досаду",
+            None,
+            id="rv014-admitted",
+        ),
+        pytest.param(
+            "Э",
+            "Пассажир в ответ: я почувствовал — досаду.",
+            "досаду",
+            None,
+            id="rv014-no-reporting-verb",
+        ),
+        pytest.param(
+            "Э",
+            "Я услышал как пассажир пояснил: я почувствовал — досаду.",
+            "досаду",
+            None,
+            id="rv014-nested-unlisted-verb",
+        ),
+        pytest.param(
+            "Э",
+            "Пассажир уточнил: сначала почувствовал — досаду.",
+            "досаду",
+            None,
+            id="rv014-implied-first-person",
+        ),
+        pytest.param(
+            "Э",
+            "Пассажир пояснил: сначала никто ничего не заметил, а я почувствовал — досаду.",
+            "досаду",
+            None,
+            id="rv014-later-first-person",
+        ),
+        pytest.param(
+            "Э", "Я сказал: я почувствовал — досаду.", "досаду", "досаду", id="rv015-own-speech"
+        ),
+        pytest.param(
+            "Э", "Я написал: я почувствовал — досаду.", "досаду", "досаду", id="rv015-own-writing"
+        ),
+        pytest.param(
+            "Э", "Я сказал: я почувствовал досаду.", "досаду", "досаду", id="rv015-no-inner-dash"
+        ),
+        pytest.param(
+            "Э",
+            "Я пояснил: пассажир признался: я почувствовал — досаду.",
+            "досаду",
+            None,
+            id="rv015-own-speech-reports-other-person",
+        ),
+        pytest.param(
+            "Э",
+            "Мои эмоции: после разговора я почувствовал — досаду.",
+            "досаду",
+            "досаду",
+            id="rv015-own-heading",
+        ),
+        pytest.param(
+            "Э",
+            "Я пояснил: сначала никто ничего не заметил, а я почувствовал — досаду.",
+            "досаду",
+            "досаду",
+            id="rv015-later-own-first-person",
+        ),
+        pytest.param(
             "Э", "В 12:30 я почувствовал досаду.", "досаду", "досаду", id="rv013-clock-time"
         ),
         pytest.param(
