@@ -32,48 +32,14 @@ _UNCERTAIN = {"не знаю", "не помню", "не уверен", "не у�
 
 
 _LABEL = re.compile(r"(?<!\w)([СМЭР])\s*:\s*", re.IGNORECASE)
-_START_BOUNDARY = r"(?:[^\S\r\n]*\r?\n|\s*(?:$|[.!?:,;—–]|[СМЭР]\s*:))"
-_NOMINAL_START = r"(?:новая\s+запись|новый\s+эпизод)(?:\s+в свободном формате)?"
-_VERBAL_START = (
-    r"(?:(?:я\s+)?хочу\s+)?(?:"
-    r"(?:начать|сделать)\s+(?:(?:новую|другую)\s+)?запись(?:\s+в дневнике)?|"
-    r"давайте\s+запишем\s+эпизод|вести\s+запись"
-    r")(?:\s+в свободном формате)?"
-)
 START = re.compile(
-    rf"^(?:{_VERBAL_START}|{_NOMINAL_START})(?={_START_BOUNDARY})",
+    r"^(?:(?:я\s+)?хочу\s+)?(?:"
+    r"(?:начать|сделать)\s+(?:(?:новую|другую)\s+)?запись(?:\s+в дневнике)?|"
+    r"новая\s+запись|новый\s+эпизод|"
+    r"давайте\s+запишем\s+эпизод|вести\s+запись"
+    r")(?:\s+в свободном формате)?(?=$|[\s.!:,])",
     re.IGNORECASE,
 )
-_ROUTED_START = re.compile(
-    r"(?:(?:привет|здравствуйте|добрый (?:день|вечер))\s*[,!.]?\s*)?"
-    r"(?:(?:я\s+)?(?:хочу|хотел[аи]? бы)|давайте|можно|помогите)\s+"
-    r"(?:разобрать|записать|оформить|зафиксировать)\s+"
-    r"(?:(?:эту|этот|это|сво[юйеё]|мо[юйеё]|одну|один|новую|новый|ещ[её] один|"
-    r"необычную|неприятную|недавнюю|сложную|конкретную|учебную|вымышленную)\s+){0,3}"
-    r"(?:ситуацию|эпизод|событие|запись|карточку)"
-    r"(?:\s+в\s+(?:дневнике|смэр))?",
-    re.IGNORECASE,
-)
-_DIARY_REQUEST = re.compile(
-    r"(?:пожалуйста\s*,?\s*)?(?:запиши(?:те)?|добавь(?:те)?|внеси(?:те)?)\s+"
-    r"(?:(?:это|эпизод|ситуацию|(?:эту\s+)?запись)\s+)?в\s+"
-    r"(?:(?:мой|свой)\s+)?(?:дневник(?:\s+смэр)?|смэр[- ]дневник)",
-    re.IGNORECASE,
-)
-
-
-def verified_start_prefix(source: str, prefix: str) -> bool:
-    if not source.startswith(prefix):
-        return False
-    delimiters = " .,:;!?—–-\n\t"
-    request = prefix.strip(delimiters)
-    if not (
-        START.fullmatch(request)
-        or _ROUTED_START.fullmatch(request)
-        or _DIARY_REQUEST.fullmatch(request)
-    ):
-        return False
-    return bool(re.match(_START_BOUNDARY, source[len(prefix.rstrip(delimiters)) :], re.IGNORECASE))
 
 
 class DialogueTurn(BaseModel):
@@ -84,7 +50,6 @@ class DialogueTurn(BaseModel):
 class Draft(BaseModel):
     episode: str
     version: int = 0
-    fields_reviewed: bool = False
     fields: dict[SmerField, list[str]] = Field(default_factory=dict)
     skipped: set[SmerField] = Field(default_factory=set)
     conflicts: dict[SmerField, list[str]] = Field(default_factory=dict)
@@ -93,22 +58,7 @@ class Draft(BaseModel):
     edit_field: SmerField | None = None
     dialogue: list[DialogueTurn] = Field(default_factory=list)
     dialogue_question: str | None = None
-    dialogue_question_verified: bool = False
     dialogue_field: SmerField | None = None
-    clarification_attempted: SmerField | None = None
-
-    @classmethod
-    def new(cls, episode: str) -> "Draft":
-        return cls(episode=episode, fields_reviewed=True)
-
-    @property
-    def needs_fields_review(self) -> bool:
-        return bool(self.fields) and not self.fields_reviewed
-
-    def review_fields(self) -> None:
-        if not self.fields_reviewed:
-            self.fields_reviewed = True
-            self.version += 1
 
     @property
     def next_field(self) -> SmerField | None:

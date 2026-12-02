@@ -15,7 +15,7 @@ from psycopg.conninfo import conninfo_to_dict
 from src.application.ports import ProviderUnavailable
 from src.application.service import Diary
 from src.domain.events import subject_key
-from src.infrastructure.postgres import PostgresStore, migrate, verify_schema
+from src.infrastructure.postgres import PostgresStore, migrate
 from src.infrastructure.providers import Gemini, Telegram
 from src.infrastructure.render_probe import (
     run_prompt_render_probe,
@@ -78,8 +78,7 @@ def app_factory():
         or not re.fullmatch(r"https://[a-z0-9][a-z0-9-]*\.onrender\.com", render_origin)
     ):
         raise ValueError("invalid automatic Telegram webhook configuration")
-    runtime_dsn = _dsn("DATABASE_URL")
-    store = PostgresStore(runtime_dsn, per_minute, per_day)
+    store = PostgresStore(_dsn("DATABASE_URL"), per_minute, per_day)
     http = httpx.AsyncClient(timeout=httpx.Timeout(4), trust_env=False)
     prompt_dialogue = os.environ.get("CBT_PROMPT_DIALOGUE", "0").strip()
     if prompt_dialogue not in {"0", "1"}:
@@ -127,7 +126,7 @@ def app_factory():
         key,
         uat_run=uat_run,
         free_text_review=free_text_review == "1",
-        story_review=story_review == "1" or prompt_dialogue == "1" or free_text_review == "1",
+        story_review=story_review == "1" or prompt_dialogue == "1",
         prompt_dialogue=prompt_dialogue == "1",
     )
     probe_id = os.environ.get("CBT_RENDER_PROBE_ID", "").strip()
@@ -172,11 +171,6 @@ def app_factory():
                     raise RuntimeError("Telegram webhook could not be verified") from None
                 log.info("Telegram webhook verified by Bot API")
             if probe_id:
-                try:
-                    versions = await verify_schema(runtime_dsn, Path("migrations"))
-                    log.info("Release schema digests: PASS (%s)", ",".join(versions))
-                except (DatabaseError, OSError, ValueError):
-                    log.warning("Release schema digests: FAIL")
                 log.info("Gemini smoke model=%s", gemini.model)
                 if diary.prompt_dialogue:
                     await run_prompt_render_probe(store, gemini, key, probe_id)
@@ -201,15 +195,9 @@ def app_factory():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["migrate"], ["check-schema"]):
-        raise SystemExit("usage: python -m src.main {migrate|check-schema}")
+    if sys.argv[1:] != ["migrate"]:
+        raise SystemExit("usage: python -m src.main migrate")
     try:
-        if sys.argv[1] == "migrate":
-            asyncio.run(migrate(_dsn("DATABASE_MIGRATION_URL"), Path("migrations")))
-        else:
-            versions = asyncio.run(verify_schema(_dsn("DATABASE_URL"), Path("migrations")))
-            print("Verified migration versions and digests:", ",".join(versions))
+        asyncio.run(migrate(_dsn("DATABASE_MIGRATION_URL"), Path("migrations")))
     except (DatabaseError, OSError, ValueError):
-        raise SystemExit(
-            "migration failed" if sys.argv[1] == "migrate" else "schema verification failed"
-        ) from None
+        raise SystemExit("migration failed") from None

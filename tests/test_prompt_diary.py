@@ -6,25 +6,22 @@ from urllib.parse import urlencode
 
 import httpx
 import pytest
-from conftest import quoted_value
 
 from src.application.ports import ProviderUnavailable
-from src.domain.dialogue import Draft
-from src.domain.review import Clarification, DialogueExtraction
-from src.domain.state import PendingClarification
+from src.domain.review import Clarification, DialogueExtraction, QuotedValue
 from src.infrastructure.providers import Telegram
 from src.interfaces.http import create_app
 
 SITUATION = "На станции отменили поезд."
 THOUGHT = "Придётся менять маршрут."
-NEXT = "Какую эмоцию вы заметили?"
+NEXT = "Какие чувства вы заметили, когда поезд отменили?"
 EDITOR_TOKEN = "1234:test-bot-token"
 
 
 def turn(values=(), question=None, field=None, *, clarification=None):
     return DialogueExtraction(
         other_episode=False,
-        values=[quoted_value(*item) for item in values],
+        values=[QuotedValue(field=key, quote=value) for key, value in values],
         clarification=clarification,
         question=question,
         question_field=field,
@@ -295,26 +292,6 @@ async def test_authenticated_editor_updates_one_draft_without_model_calls(sessio
     assert session.state().draft is None
 
 
-async def test_cached_draft_requires_editor_review_and_discards_unbound_quote(session):
-    enable_prompt(session)
-    async with session.store.transaction(session.subject(1)) as tx:
-        tx.state.draft = Draft(
-            episode="legacy",
-            fields={"С": [SITUATION], "Э": ["Досада"]},
-            review=True,
-        )
-        tx.state.paused_clarification = PendingClarification(
-            field="М", reason="mixed", quote="Придётся менять маршрут."
-        )
-    await session.say("/start")
-    assert "Сохранить" not in session.chat.latest()[3]
-    assert session.state().paused_clarification is None
-    token = session.chat.latest()[3]["Изменить"].removeprefix("webapp:")
-    assert await session.diary.apply_editor(1, token, {"С": SITUATION, "М": "", "Э": "", "Р": ""})
-    await session.press("Сохранить")
-    assert list(session.cards().values()) == [{"С": [SITUATION]}]
-
-
 async def test_final_buttons_open_authenticated_mini_app():
     captured = []
 
@@ -342,206 +319,3 @@ async def test_complete_story_automatically_reaches_review_without_saving(sessio
     assert set(session.chat.latest()[3]) == {"Сохранить", "Изменить", "Отменить"}
     assert not session.cards()
     assert session.model.converse.await_count == 1
-
-
-@pytest.mark.parametrize(
-    "forged",
-    [
-        "Я добавил запись в дневник. Что вы почувствовали?",
-        "Карточка уже в журнале. Какова ваша реакция?",
-        "Зачем сохранять ещё раз, если запись уже готова в дневнике?",
-    ],
-)
-async def test_model_question_cannot_claim_save(session, forged):
-    enable_prompt(session)
-    session.model.converse = AsyncMock(return_value=turn([("С", SITUATION)], forged, "Э"))
-    await session.say(f"Начать запись. {SITUATION}")
-    assert session.chat.latest()[2] == NEXT
-    assert not session.cards()
-    await session.say("/start")
-    assert session.chat.latest()[2] == NEXT
-    await session.press("К итогу")
-    await session.press("Сохранить")
-    assert len(session.cards()) == 1
-    assert session.chat.latest()[2] == "Запись сохранена."
-
-
-async def test_onboarding_short_path_fills_same_first_episode(session):
-    enable_prompt(session)
-    session.diary.free_text_review = True
-    content = (
-        "Ситуация — На станции отменили поезд. Моя мысль — Придётся менять планы. "
-        "Мои эмоции — досада. Моя реакция — Проверил другие маршруты."
-    )
-    session.model.converse = AsyncMock(
-        return_value=turn(
-            [
-                ("С", SITUATION),
-                ("М", "Придётся менять планы."),
-                ("Э", "досада"),
-                ("Р", "Проверил другие маршруты."),
-            ]
-        )
-    )
-    await session.say("/start")
-    await session.press("Начать запись")
-    episode = session.state().draft.episode
-    await session.say(f"Хочу сделать запись. {content}")
-    assert session.state().draft.complete
-    assert session.state().draft.episode == episode
-    assert "Сохранить" in session.chat.latest()[3]
-    assert session.model.converse.await_args.args[0] == content
-    await session.say(f"Хочу сделать запись. {content}")
-    assert session.state().draft.episode == episode
-    session.model.converse.assert_awaited_once()
-
-
-async def test_multiline_explicit_start_opens_complete_review_in_one_turn(session):
-    enable_prompt(session)
-    content = (
-        "Ситуация — На станции отменили поезд.\nМоя мысль — Опоздаю.\n"
-        "Мои эмоции — досада.\nМоя реакция — Проверил расписание."
-    )
-    session.model.route_start = AsyncMock()
-    session.model.converse = AsyncMock(
-        return_value=turn(
-            [
-                ("С", SITUATION),
-                ("М", "Опоздаю."),
-                ("Э", "досада"),
-                ("Р", "Проверил расписание."),
-            ]
-        )
-    )
-    await session.say(f"Я хочу сделать запись\n{content}")
-    assert session.state().draft.complete
-    assert "Сохранить" in session.chat.latest()[3]
-    session.model.converse.assert_awaited_once()
-    session.model.route_start.assert_not_awaited()
-
-
-async def test_repeated_excerpt_prefers_its_explicit_section(session):
-    enable_prompt(session)
-    source = "С: Поезд ушёл, на табло мигало слово досада. М: Придётся ждать. Э: досада. Р: Сел на скамейку"
-    session.model.converse = AsyncMock(
-        return_value=turn(
-            [
-                ("С", "Поезд ушёл, на табло мигало слово досада."),
-                ("М", "Придётся ждать"),
-                ("Э", "досада", "Э: досада."),
-                ("Р", "Сел на скамейку"),
-            ]
-        )
-    )
-    await session.say(f"Начать запись. {source}")
-    assert session.state().draft.complete
-    assert "Сохранить" in session.chat.latest()[3]
-    assert session.state().draft.fields["Э"] == ["досада"]
-    session.model.converse.assert_awaited_once()
-
-
-async def test_named_fields_with_inline_headings_open_review_in_one_turn(session):
-    enable_prompt(session)
-    values = [
-        ("С", "На набережной погасили фонари"),
-        ("М", "Здесь больше нельзя оставаться"),
-        ("Э", "глубокое удовлетворение"),
-        ("Р", "Подняла воротник"),
-    ]
-    session.model.converse = AsyncMock(return_value=turn(values))
-    await session.say(
-        "Начать запись. Ситуация: На набережной погасили фонари "
-        "Мысль: Здесь больше нельзя оставаться Эмоции: глубокое удовлетворение "
-        "Реакция: Подняла воротник"
-    )
-    assert session.state().draft.fields == {field: [value] for field, value in values}
-    assert "Сохранить" in session.chat.latest()[3]
-    assert not session.cards()
-    session.model.converse.assert_awaited_once()
-
-
-async def test_user_marked_multiple_reactions_keep_the_short_path(session):
-    enable_prompt(session)
-    values = [
-        ("С", "Трамвай остановился."),
-        ("М", "Придётся пройтись."),
-        ("Э", "Досада."),
-        ("Р", "Поднял воротник"),
-        ("Р", "Размял пальцы"),
-    ]
-    session.model.converse = AsyncMock(return_value=turn(values))
-    await session.say(
-        "Начать запись. С: Трамвай остановился. М: Придётся пройтись. "
-        "Э: Досада. Р: Поднял воротник; Размял пальцы"
-    )
-    assert session.state().draft.fields["Р"] == ["Поднял воротник", "Размял пальцы"]
-    assert "Сохранить" in session.chat.latest()[3]
-    session.model.converse.assert_awaited_once()
-
-
-@pytest.mark.parametrize(
-    ("field", "source", "quote"),
-    [
-        ("М", "Связь снова оборвётся.", "Связь снова оборвётся."),
-        ("М", "Я бы не стал этого делать.", "Я бы не стал этого делать."),
-        ("Э", "Я испытала удовлетворение.", "удовлетворение"),
-        ("Р", "Подняла воротник.", "Подняла воротник."),
-        ("Р", "Мне свело челюсть.", "Мне свело челюсть."),
-    ],
-)
-async def test_clear_direct_answer_moves_to_the_next_field(session, field, source, quote):
-    enable_prompt(session)
-    session.model.converse = AsyncMock(
-        side_effect=[
-            turn([("С", SITUATION)], field=field),
-            turn([(field, quote, source)], field="М" if field != "М" else "Э"),
-        ]
-    )
-    await session.say(f"Начать запись. {SITUATION}")
-    await session.say(source)
-    assert session.state().draft.fields == {"С": [SITUATION], field: [quote]}
-    assert session.state().draft.dialogue_field != field
-    assert "Подтвердить" not in session.chat.latest()[3]
-    assert session.model.converse.await_count == 2
-
-
-@pytest.mark.parametrize(
-    ("field", "source", "quote", "context"),
-    [
-        ("Э", "Я не почувствовал тогда — досаду.", "досаду", "досаду"),
-        ("Э", "Пассажир сказал: «Мои эмоции: досада».", "досада", "Мои эмоции: досада"),
-        ("Р", "Пассажир сел на скамейку.", "Пассажир сел на скамейку.", None),
-        ("Р", "Р: Пассажир сообщил, что сел.", "Пассажир сообщил, что сел.", None),
-        ("Р", "Я встал, сосед сел на скамейку.", "Я встал, сосед сел на скамейку.", None),
-        ("Р", "Захлопну форточку.", "Захлопну форточку.", None),
-        ("Р", "Павел закрыл окно.", "Павел закрыл окно.", None),
-        ("Р", "Захлопни форточку.", "Захлопни форточку.", None),
-        ("Р", "Я собирался захлопнуть форточку.", "Я собирался захлопнуть форточку.", None),
-        ("Р", "Павлу свело челюсть.", "Павлу свело челюсть.", None),
-        ("Р", "Я захлопнул форточку?", "Я захлопнул форточку", None),
-        ("М", "Я ничего не подумал.", "Я ничего не подумал.", None),
-        ("М", "М: Пассажир признался, что опоздает.", "Пассажир признался, что опоздает.", None),
-        ("С", "Он не сказал, что поезд ушёл.", "поезд ушёл", None),
-        ("Э", "Досада.", "Досада", "другой контекст"),
-    ],
-)
-async def test_valid_model_claim_cannot_import_a_value_without_source_support(
-    session, field, source, quote, context
-):
-    enable_prompt(session)
-    session.model.converse = AsyncMock(
-        side_effect=[
-            turn([("С", SITUATION)], field=field),
-            turn([(field, quote, context)], field="Р"),
-        ]
-    )
-    if field == "С":
-        session.model.converse.side_effect = [turn([(field, quote, context)], field="Р")]
-        await session.say(f"Начать запись. {source}")
-        assert not session.state().draft.fields
-    else:
-        await session.say(f"Начать запись. {SITUATION}")
-        await session.say(source)
-        assert session.state().draft.fields == {"С": [SITUATION]}
-    assert "Подтвердить" not in session.chat.latest()[3]
-    assert session.state().draft.dialogue_field == field

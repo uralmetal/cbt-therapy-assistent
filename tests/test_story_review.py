@@ -1,10 +1,7 @@
 import asyncio
 from unittest.mock import AsyncMock
 
-import pytest
-from conftest import quoted_value
-
-from src.domain.review import Clarification, StartIntent, StoryExtraction
+from src.domain.review import Clarification, QuotedValue, StartIntent, StoryExtraction
 
 SITUATION = "На станции отменили поезд."
 THOUGHT = "Мне придётся изменить маршрут."
@@ -17,7 +14,7 @@ FIELDS = {"С": [SITUATION], "М": [THOUGHT], "Э": [EMOTION], "Р": [REACTION]}
 def result(values=(), question=None, *, other_episode=False):
     return StoryExtraction(
         other_episode=other_episode,
-        values=[quoted_value(*item) for item in values],
+        values=[QuotedValue(field=field, quote=quote) for field, quote in values],
         clarification=question,
     )
 
@@ -28,14 +25,7 @@ def enable_review(session, *, kind="suggest", extraction=None):
     session.model.extract_story = AsyncMock(
         return_value=extraction
         if extraction is not None
-        else result(
-            [
-                ("С", SITUATION, f"{SITUATION} Моя мысль:"),
-                ("М", THOUGHT),
-                ("Э", EMOTION),
-                ("Р", REACTION),
-            ]
-        )
+        else result((field, phrases[0]) for field, phrases in FIELDS.items())
     )
 
 
@@ -167,7 +157,7 @@ async def test_reply_to_situation_keeps_unmarked_emotions_outside_card(session):
     first = "Он считает меня некомпетентной"
     second = "Наверное, я плохо справляюсь со своей работой"
     session.model.extract_story.return_value = result(
-        [("М", first), ("М", second)],
+        [("М", "я плохо справляюсь со своей работой")],
         Clarification(field="М", reason="mixed"),
     )
     await session.say(f"{first}. {second}.")
@@ -218,7 +208,7 @@ async def test_marked_thought_that_names_anger_is_proposed_as_emotion(session):
     assert "к полю «Эмоции»?" in session.chat.latest()[2]
     assert "Э" not in session.state().draft.fields
     await session.say("да")
-    assert session.state().draft.fields["Э"] == [quote]
+    assert session.state().draft.fields["Э"] == ["зол"]
 
 
 async def test_manual_emotion_recovery_cannot_copy_whole_sentence(session):
@@ -240,50 +230,3 @@ async def test_emotion_list_keeps_short_user_qualifier(session):
     await session.say(f"Начать запись. С: {SITUATION} Э: чувство злости на себя, вины.")
     assert session.state().draft.fields["Э"] == ["злости на себя", "вины"]
     session.model.extract_story.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    "prefix",
-    [
-        "",
-        "На станции отменили поезд.",
-        "Хочу записать не ситуацию",
-        "Новый эпизод",
-        "Хочу записать эту ситуацию",
-        "Я хочу сделать запись",
-    ],
-)
-@pytest.mark.parametrize("confirmation", ["Оформить", "Отмена"])
-async def test_unverified_router_start_requires_confirmation(session, prefix, confirmation):
-    enable_review(session)
-    lead = {
-        "Хочу записать не ситуацию": "Хочу записать не ситуацию, а номер телефона. ",
-        "Новый эпизод": "Новый эпизод сериала вышел в пятницу. ",
-        "Хочу записать эту ситуацию": "Хочу записать эту ситуацию на диктофон. ",
-        "Я хочу сделать запись": "Я хочу сделать запись на приём ко врачу. ",
-    }.get(prefix, "На станции отменили поезд. ")
-    source = lead + STORY
-    session.model.route_start.return_value = StartIntent(kind="start", prefix=prefix)
-    await session.say(source)
-    assert session.state().draft is None
-    assert session.state().proposed_start
-    stale = session.callback("Оформить")
-    await session.press(confirmation)
-    if confirmation == "Оформить":
-        session.model.extract_story.assert_awaited_once_with(source, None, None, edit=False)
-        assert session.state().draft.fields == FIELDS
-    else:
-        session.model.extract_story.assert_not_awaited()
-        assert session.state().draft is None
-    await session.diary.handle(stale)
-    assert session.model.extract_story.await_count == (confirmation == "Оформить")
-
-
-async def test_explicit_request_to_write_in_own_smer_diary_does_not_need_confirmation(session):
-    enable_review(session)
-    prefix = "Пожалуйста, запиши это в мой дневник СМЭР."
-    session.model.route_start.return_value = StartIntent(kind="start", prefix=prefix)
-    await session.say(f"{prefix} {STORY}")
-    assert session.state().proposed_start is None
-    assert session.state().draft.fields == FIELDS
-    session.model.extract_story.assert_awaited_once_with(STORY, None, None, edit=False)

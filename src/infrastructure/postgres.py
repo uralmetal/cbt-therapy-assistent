@@ -1,5 +1,4 @@
 from contextlib import asynccontextmanager
-from hashlib import sha256
 from pathlib import Path
 
 import psycopg
@@ -200,26 +199,9 @@ class PostgresStore:
             return False
 
 
-def _migration_scripts(directory):
-    scripts = sorted(directory.glob("[0-9][0-9][0-9][0-9]_*.sql"))
-    versions = [script.name[:4] for script in scripts]
-    if not versions or len(set(versions)) != len(versions):
-        raise ValueError("unexpected migration versions")
-    return {version: script.read_bytes() for version, script in zip(versions, scripts, strict=True)}
-
-
-async def verify_schema(dsn: str, directory: Path) -> tuple[str, ...]:
-    sources = _migration_scripts(directory)
-    expected = {version: sha256(source).hexdigest() for version, source in sources.items()}
-    async with await psycopg.AsyncConnection.connect(dsn, connect_timeout=5) as connection:
-        cursor = await connection.execute("SELECT version, digest FROM cbt.schema_migration")
-        if dict(await cursor.fetchall()) != expected:
-            raise ValueError("installed migrations do not match the release")
-    return tuple(expected)
-
-
 async def migrate(dsn: str, directory: Path) -> None:
-    sources = _migration_scripts(directory)
+    from hashlib import sha256
+
     connection = await psycopg.AsyncConnection.connect(dsn, connect_timeout=5)
     async with connection, connection.transaction():
         await connection.execute("SELECT pg_advisory_xact_lock(48577124)")
@@ -234,9 +216,12 @@ async def migrate(dsn: str, directory: Path) -> None:
         )
         cursor = await connection.execute("SELECT version, digest FROM cbt.schema_migration")
         installed = dict(await cursor.fetchall())
-        if set(installed) - sources.keys():
+        scripts = sorted(directory.glob("[0-9][0-9][0-9][0-9]_*.sql"))
+        versions = [script.name[:4] for script in scripts]
+        if not versions or len(set(versions)) != len(versions) or set(installed) - set(versions):
             raise ValueError("unexpected migration versions")
-        for version, source in sources.items():
+        for script, version in zip(scripts, versions, strict=True):
+            source = script.read_bytes()
             digest = sha256(source).hexdigest()
             if version in installed:
                 if installed[version] != digest:

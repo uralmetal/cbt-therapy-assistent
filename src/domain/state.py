@@ -37,18 +37,8 @@ class Presentation(BaseModel):
     message_id: int | None = None
 
 
-class PendingClarification(Clarification):
-    source_input_id: str | None = None
-    episode: str | None = None
-
-    @classmethod
-    def bind(cls, clarification: Clarification, input_id: str, episode: str):
-        return cls(**clarification.model_dump(), source_input_id=input_id, episode=episode)
-
-
 class SaveIntent(BaseModel):
     uncertain: bool = False
-    deadline: float | None = None
     attempt_id: str
     token: str
     episode: str
@@ -63,8 +53,8 @@ class Subject(BaseModel):
     denied: bool = False
     draft: Draft | None = None
     proposed_start: str | None = None
-    clarification: PendingClarification | None = None
-    paused_clarification: PendingClarification | None = None
+    clarification: Clarification | None = None
+    paused_clarification: Clarification | None = None
     safety_claim: Claim | None = None
     safety_input: str | None = None
     safety_notice: Literal["threat", "unavailable", "quota"] | None = None
