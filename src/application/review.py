@@ -39,6 +39,10 @@ _OTHER_ACTOR = re.compile(
     re.IGNORECASE,
 )
 _DROPPED_NEGATION = re.compile(r"\b(?:не\s+(?!только\b)|ни\s+)(?:[\w-]+\s+){0,2}$", re.IGNORECASE)
+_NEGATED_EMOTION_PREDICATE = re.compile(
+    r"\bне\s+(?:(?:по)?чувствовал|испытал|испытывал|ощутил|ощущал)[аи]?\s*$",
+    re.IGNORECASE,
+)
 _ADDRESSED_IMPERATIVE = re.compile(
     r"^(?:ты|вы)\b[^.!?;\n]*\bне\s+[а-яё]+(?:й|йте|ь|ьте)\b", re.IGNORECASE
 )
@@ -298,10 +302,20 @@ def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
     spoken_reaction = (
         field == "Р" and _matching_heading(sentence, field) and _ADDRESSED_IMPERATIVE.match(excerpt)
     )
-    if _DROPPED_NEGATION.search(before_conjunction) or (
-        not spoken_reaction
-        and _OTHER_ACTOR.match(attributed + excerpt)
-        and (field in {"Э", "Р"} or re.search(r"\b(?:что|будто)\b", attributed, re.IGNORECASE))
+    # A dash can detach the object of a negated predicate without starting a new assertion.
+    negated_emotion = (
+        field == "Э"
+        and _NEGATED_EMOTION_PREDICATE.search(introduction[:-1])
+        and not _OWN_EXPERIENCE.match(before_conjunction.lstrip())
+    )
+    if (
+        negated_emotion
+        or _DROPPED_NEGATION.search(before_conjunction)
+        or (
+            not spoken_reaction
+            and _OTHER_ACTOR.match(attributed + excerpt)
+            and (field in {"Э", "Р"} or re.search(r"\b(?:что|будто)\b", attributed, re.IGNORECASE))
+        )
     ):
         return True
     reiteration = _THOUGHT_REITERATION.match(source) if field == "М" else None

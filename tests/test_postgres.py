@@ -666,6 +666,41 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
             id="rv015-later-own-first-person",
         ),
         pytest.param(
+            "Э", "Я сказал: я не почувствовал — досаду.", "досаду", None, id="rv016-own-speech"
+        ),
+        pytest.param(
+            "Э", "Я ответил: я не испытывал — досаду.", "досаду", None, id="rv016-own-reply"
+        ),
+        pytest.param(
+            "Э", "Я не почувствовал — досаду.", "досаду", None, id="rv016-direct-negation"
+        ),
+        pytest.param("Э", "Я не ощутил - досаду.", "досаду", None, id="rv016-ascii-dash"),
+        pytest.param("Э", "Я совсем не ощущал – досаду.", "досаду", None, id="rv016-en-dash"),
+        pytest.param(
+            "Э", "Я почувствовал — досаду.", "досаду", "досаду", id="rv016-positive-direct"
+        ),
+        pytest.param(
+            "Э",
+            "Я не только почувствовал — досаду, но и разозлился.",
+            "досаду",
+            "досаду",
+            id="rv016-positive-not-only",
+        ),
+        pytest.param(
+            "Э",
+            "Я не почувствовал страха, но я ощутил — досаду.",
+            "досаду",
+            "досаду",
+            id="rv016-positive-other-emotion",
+        ),
+        pytest.param(
+            "Э",
+            "Я не испытал страха — я ощутил досаду.",
+            "досаду",
+            "досаду",
+            id="rv016-positive-separate-clause",
+        ),
+        pytest.param(
             "Э", "В 12:30 я почувствовал досаду.", "досаду", "досаду", id="rv013-clock-time"
         ),
         pytest.param(
