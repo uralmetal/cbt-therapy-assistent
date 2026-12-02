@@ -9,3 +9,4 @@
 - [Обработка независимого ревью](review-remediation.md)
 - [Обработка второй независимой проверки](re-review-remediation.md)
 - [Обработка третьей независимой проверки](re-review-remediation-cycle-3.md)
+- [Обработка четвёртой независимой проверки](re-review-remediation-cycle-4.md)
