@@ -16,7 +16,7 @@ NO = {"нет", "не надо", "не оформляй"}
 
 _QUOTATION = re.compile(r'«[^»]+»|[„“][^“”]+[“”]|"[^"]+"')
 _REPORTED = re.compile(
-    r"\b(?:сказал[аи]?|написал[аи]?|ответил[аи]?|прошептал[аи]?|"
+    r"\b(?:сказал[аи]?|написал[аи]?|ответил[аи]?|сообщил[аи]?|прошептал[аи]?|"
     r"пробормотал[аи]?|воскликнул[аи]?|крикнул[аи]?|произн[её]с(?:ла|ли)?)\b",
     re.IGNORECASE,
 )
@@ -241,13 +241,32 @@ def _owns_joined_experience(parts, field):
     return owned
 
 
+def _inside_reported_clause(sentence, boundaries):
+    """Keep the reporting introduction in scope across internal punctuation."""
+    quotations = [match.span() for match in _QUOTATION.finditer(sentence)]
+    clause_start = 0
+    for boundary in boundaries:
+        if any(start <= boundary.start() < end for start, end in quotations):
+            continue
+        introduction = _JOINED_CLAUSE.split(sentence[clause_start : boundary.start()])[-1]
+        clause_start = boundary.end()
+        if not _REPORTED.search(introduction):
+            continue
+        # A delimited quotation followed by the narrator's own clause can end the report.
+        if not _QUOTATION.match(sentence[clause_start:].lstrip()):
+            return True
+    return False
+
+
 def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
     excerpt = source[start:end]
     sentence = re.split(r"[.!?;\n]", source[:start])[-1]
     boundaries = list(_ATTRIBUTION_BOUNDARY.finditer(sentence))
     introduction, clause = "", sentence
     if boundaries:
-        # A detached clause needs its own context. Do not look past its immediate introduction.
+        if len(boundaries) > 1 and _inside_reported_clause(sentence, boundaries):
+            return True
+        # Use the immediate introduction to validate a detached clause locally.
         boundary = boundaries[-1].end()
         previous = boundaries[-2].end() if len(boundaries) > 1 else 0
         introduction, clause = sentence[previous:boundary], sentence[boundary:]

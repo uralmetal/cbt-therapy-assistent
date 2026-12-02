@@ -550,6 +550,50 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
             id="rv001-nearest-introduction",
         ),
         pytest.param(
+            "Э", "Пассажир сказал: я почувствовал — досаду.", "досаду", None, id="rv014-dash"
+        ),
+        pytest.param(
+            "Э", "Пассажир сказал: я почувствовал - досаду.", "досаду", None, id="rv014-ascii-dash"
+        ),
+        pytest.param(
+            "Э",
+            "Пассажир сказал: я испытал сильное чувство — досаду.",
+            "досаду",
+            None,
+            id="rv014-emotion-apposition",
+        ),
+        pytest.param(
+            "Э",
+            "Я услышал, как пассажир сообщил: я почувствовал — досаду.",
+            "досаду",
+            None,
+            id="rv014-dependent-report",
+        ),
+        pytest.param(
+            "Э",
+            "Пассажир сказал: я почувствовал страх, а потом я почувствовал — досаду.",
+            "досаду",
+            None,
+            id="rv014-first-person-within-report",
+        ),
+        pytest.param(
+            "Э", "Я могу назвать эмоцию — досаду.", "досаду", "досаду", id="rv014-owned-dash"
+        ),
+        pytest.param(
+            "Э",
+            "Пассажир сказал: «Он ответил: нет», а я почувствовал — досаду.",
+            "досаду",
+            "досаду",
+            id="rv014-after-closed-quote",
+        ),
+        pytest.param(
+            "Э",
+            "Пассажир сказал: я испугался. Я почувствовал — досаду.",
+            "досаду",
+            "досаду",
+            id="rv014-new-sentence",
+        ),
+        pytest.param(
             "Э", "В 12:30 я почувствовал досаду.", "досаду", "досаду", id="rv013-clock-time"
         ),
         pytest.param(
@@ -650,9 +694,10 @@ async def test_pg_saved_experience_requires_ownership_and_consistent_label(
         await session.say(f"Начать запись. {situation}")
         await session.say(reply)
         assert "Подтвердить" not in session.chat.latest()[3]
+        pending_field = None
         if expected is None:
             async with store.transaction(session.subject(1)) as tx:
-                assert tx.state.draft.dialogue_field == field
+                pending_field = tx.state.draft.dialogue_field
         await session.press("К итогу")
         await session.press("Сохранить")
         async with store.transaction(session.subject(1)) as tx:
@@ -660,6 +705,8 @@ async def test_pg_saved_experience_requires_ownership_and_consistent_label(
             (fields,) = await cursor.fetchone()
         assert fields.get(field) == ([expected] if expected else None)
         assert fields["С"] == [situation]
+        if expected is None:
+            assert pending_field == field
     finally:
         await store.close()
 
