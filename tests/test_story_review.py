@@ -269,3 +269,13 @@ async def test_unverified_router_start_requires_confirmation(session, prefix, co
         assert session.state().draft is None
     await session.diary.handle(stale)
     assert session.model.extract_story.await_count == (confirmation == "Оформить")
+
+
+async def test_explicit_request_to_write_in_own_smer_diary_does_not_need_confirmation(session):
+    enable_review(session)
+    prefix = "Пожалуйста, запиши это в мой дневник СМЭР."
+    session.model.route_start.return_value = StartIntent(kind="start", prefix=prefix)
+    await session.say(f"{prefix} {STORY}")
+    assert session.state().proposed_start is None
+    assert session.state().draft.fields == FIELDS
+    session.model.extract_story.assert_awaited_once_with(STORY, None, None, edit=False)

@@ -395,3 +395,23 @@ async def test_multiline_explicit_start_opens_complete_review_in_one_turn(sessio
     assert "Сохранить" in session.chat.latest()[3]
     session.model.converse.assert_awaited_once()
     session.model.route_start.assert_not_awaited()
+
+
+async def test_repeated_excerpt_prefers_its_explicit_section(session):
+    enable_prompt(session)
+    source = "С: Поезд ушёл, на табло мигало слово досада. М: Придётся ждать. Э: досада. Р: Сел на скамейку"
+    session.model.converse = AsyncMock(
+        return_value=turn(
+            [
+                ("С", "Поезд ушёл"),
+                ("М", "Придётся ждать"),
+                ("Э", "досада"),
+                ("Р", "Сел на скамейку"),
+            ]
+        )
+    )
+    await session.say(f"Начать запись. {source}")
+    assert session.state().draft.complete
+    assert "Сохранить" in session.chat.latest()[3]
+    assert session.state().draft.fields["Э"] == ["досада"]
+    session.model.converse.assert_awaited_once()

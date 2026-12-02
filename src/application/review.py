@@ -41,6 +41,13 @@ _DROPPED_NEGATION = re.compile(r"\b(?:не\s+(?!только\b)|ни\s+)(?:[\w-]
 _ADDRESSED_IMPERATIVE = re.compile(
     r"^(?:ты|вы)\b[^.!?;\n]*\bне\s+[а-яё]+(?:й|йте|ь|ьте)\b", re.IGNORECASE
 )
+_EXPERIENCE_LEAD = re.compile(
+    r"(?:(?:вчера|сегодня|тогда|сначала|сразу|затем|потом|просто|вдруг|"
+    r"в тот момент|в этот момент|по итогу|я|мне|меня|у меня|мною|себя|"
+    r"(?:по)?чувствовал[аи]?|испыт(?:ал|ывал)[аи]?|ощутил[аи]?|решил[аи]?|"
+    r"было|стало|возникл[аио]?|чувство|и)\s+)*",
+    re.IGNORECASE,
+)
 _SECTION = re.compile(
     r"(?<!\w)(?:(?P<s>с(?=\s*:)|(?:у меня произошла следующая )?ситуация|"
     r"случилась такая ситуация)|"
@@ -225,6 +232,7 @@ def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
         return True
     reiteration = _THOUGHT_REITERATION.match(source) if field == "М" else None
     own_prefix_pattern = r"^\s*(?:" + _OWN_QUOTE_PREFIX[field] + r")\b"
+    quoted = False
     for quotation in _QUOTATION.finditer(source):
         if not (start < quotation.end() and end > quotation.start()):
             continue
@@ -251,6 +259,10 @@ def _reported_excerpt(source, start, end, field, *, confirm_standalone=False):
             return True
         if _REPORTED.search(before) and not reiterated:
             return True
+        quoted = True
+    lead = _SECTION.split(before_conjunction)[-1].strip()
+    if field in {"Э", "Р"} and not quoted and lead and not _EXPERIENCE_LEAD.fullmatch(lead + " "):
+        return True
     if reiteration and start == reiteration.end():
         return False
 
@@ -333,17 +345,21 @@ def apply_story(draft, source, result, field, *, edit):
     if not edit and primary != "Э" and (feeling := _FEELING_REPORT.search(source)):
         _observe(updated, "Э", feeling.group(), noticed)
     for value in result.values:
-        span = next(
-            (span for span in _quote_spans(source, value) if not _overlaps(span, occupied)),
-            None,
+        candidates = (
+            (span, _section_for(span.start, span.end, sections))
+            for span in _quote_spans(source, value)
+            if not _overlaps(span, occupied)
         )
-        if span is None:
+        match = min(
+            ((span, section) for span, section in candidates if section in {None, value.field}),
+            key=lambda item: item[1] is None,
+            default=None,
+        )
+        if match is None:
             if value.field == primary:
                 rejected = primary
             continue
-        section = _section_for(span.start, span.end, sections)
-        if section is not None and section != value.field:
-            continue
+        span, section = match
         if value.field == "М" and _is_emotional_sentence(span.quote):
             if section == "М" and not edit:
                 emotion_correction = span.quote

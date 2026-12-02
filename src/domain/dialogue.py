@@ -54,6 +54,12 @@ _ROUTED_START = re.compile(
     r"(?:\s+в\s+(?:дневнике|смэр))?",
     re.IGNORECASE,
 )
+_DIARY_REQUEST = re.compile(
+    r"(?:пожалуйста\s*,?\s*)?(?:запиши(?:те)?|добавь(?:те)?|внеси(?:те)?)\s+"
+    r"(?:(?:это|эпизод|ситуацию|(?:эту\s+)?запись)\s+)?в\s+"
+    r"(?:(?:мой|свой)\s+)?(?:дневник(?:\s+смэр)?|смэр[- ]дневник)",
+    re.IGNORECASE,
+)
 
 
 def verified_start_prefix(source: str, prefix: str) -> bool:
@@ -61,7 +67,11 @@ def verified_start_prefix(source: str, prefix: str) -> bool:
         return False
     delimiters = " .,:;!?—–-\n\t"
     request = prefix.strip(delimiters)
-    if not (START.fullmatch(request) or _ROUTED_START.fullmatch(request)):
+    if not (
+        START.fullmatch(request)
+        or _ROUTED_START.fullmatch(request)
+        or _DIARY_REQUEST.fullmatch(request)
+    ):
         return False
     return bool(re.match(_START_BOUNDARY, source[len(prefix.rstrip(delimiters)) :], re.IGNORECASE))
 

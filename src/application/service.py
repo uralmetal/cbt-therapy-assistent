@@ -809,7 +809,14 @@ class Diary:
                 )
             else:
                 selected = result.question_field
-                if selected not in missing:
+                if (
+                    field in missing
+                    and clarification
+                    and clarification.field == field
+                    and any(value.field == field for value in result.values)
+                ):
+                    selected = field
+                elif selected not in missing:
                     selected = (
                         clarification.field
                         if clarification and clarification.field in missing

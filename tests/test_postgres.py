@@ -488,6 +488,10 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
         ("Э", "Коллега сказала: «Я почувствовала досаду».", "досаду", None),
         ("Р", "«Проверил расписание», — сказал коллега.", "Проверил расписание", None),
         ("Э", "Коллега почувствовала досаду. Я ничего не почувствовал.", "досаду", None),
+        ("Э", "Пассажир почувствовал досаду. Я ничего не чувствовал.", "досаду", None),
+        ("Э", "Вчера коллега почувствовал досаду. Я оставался спокоен.", "досаду", None),
+        ("Э", "Я заметил как пассажир почувствовал досаду.", "досаду", None),
+        ("Э", "Вчера я почувствовал досаду.", "досаду", "досаду"),
         ("Р", "Коллега проверил расписание. Я ничего не сделал.", "проверил расписание", None),
         ("М", "Коллега подумал, что я опоздаю. Я ничего не подумал.", "опоздаю", None),
         ("Э", "Я не испытывал досады.", "досады", None),
@@ -518,7 +522,7 @@ async def test_pg_saved_experience_requires_ownership_and_consistent_label(
                 values=[QuotedValue(field=field, quote=quote)],
                 clarification=None,
                 question=None,
-                question_field="Э",
+                question_field="Р" if field == "Э" else "Э",
             ),
         ]
     )
@@ -531,6 +535,9 @@ async def test_pg_saved_experience_requires_ownership_and_consistent_label(
         await session.say(f"Начать запись. {situation}")
         await session.say(reply)
         assert "Подтвердить" not in session.chat.latest()[3]
+        if expected is None:
+            async with store.transaction(session.subject(1)) as tx:
+                assert tx.state.draft.dialogue_field == field
         await session.press("К итогу")
         await session.press("Сохранить")
         async with store.transaction(session.subject(1)) as tx:
