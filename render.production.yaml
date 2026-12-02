@@ -1,0 +1,48 @@
+# Connect this Blueprint file to main with Blueprint auto-sync disabled.
+projects:
+  - name: CBT Therapy Assistent
+    environments:
+      - name: Production
+        services:
+          - type: web
+            name: cbt-therapy-assistent-production
+            runtime: python
+            plan: free
+            branch: main
+            autoDeployTrigger: "off"
+            buildCommand: uv sync --frozen --no-dev
+            startCommand: uv run --frozen --no-dev uvicorn src.main:app_factory --factory --host 0.0.0.0 --port "$PORT" --no-access-log
+            healthCheckPath: /healthz
+            envVars:
+              - key: PYTHON_VERSION
+                value: 3.12.16
+              - key: UV_VERSION
+                value: 0.13.10
+              - key: CBT_PROMPT_DIALOGUE
+                value: "1"
+              - key: CBT_SYNTHETIC_FREE_TEXT_REVIEW
+                value: "1"
+              - key: APPROVED_PROFILE_ID
+                sync: false
+              - key: APPROVED_TEXT_SHA256
+                sync: false
+              - key: TELEGRAM_WEBHOOK_SECRET
+                sync: false
+              - key: INBOX_HMAC_KEY
+                sync: false
+              - key: TELEGRAM_WEBHOOK_BOT_USERNAME
+                sync: false
+              - key: TELEGRAM_BOT_TOKEN
+                sync: false
+              - key: TELEGRAM_ALLOWED_USER_IDS
+                sync: false
+              - key: GEMINI_API_KEY
+                sync: false
+              - key: GEMINI_MODEL
+                sync: false
+              - key: GEMINI_CALLS_PER_MINUTE
+                sync: false
+              - key: GEMINI_CALLS_PER_DAY
+                sync: false
+              - key: DATABASE_URL
+                sync: false
