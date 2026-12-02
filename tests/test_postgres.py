@@ -787,6 +787,23 @@ async def test_prompt_dialogue_and_editor_survive_new_postgres_pool(session, pos
         ("Р", "Я не проверил расписание.", "проверил расписание", None),
         ("Р", "Я не проверил расписание.", "не проверил расписание", "не проверил расписание"),
         ("Р", "Моя реакция — Ты мне не командуй!", "Ты мне не командуй!", "Ты мне не командуй!"),
+        pytest.param(
+            "Р",
+            "Я бы захлопнул форточку",
+            "Я бы захлопнул форточку",
+            None,
+            id="hypothetical-reaction",
+        ),
+        pytest.param(
+            "Р", "Я бы захлопнул форточку", "захлопнул форточку", None, id="clipped-hypothesis"
+        ),
+        pytest.param(
+            "Р",
+            "Захлопнул форточку.",
+            "Захлопнул форточку.",
+            "Захлопнул форточку.",
+            id="direct-reaction",
+        ),
     ],
 )
 async def test_pg_saved_experience_requires_ownership_and_consistent_label(
@@ -877,6 +894,45 @@ async def test_pg_saved_experience_requires_ownership_and_consistent_label(
         assert session.model.converse.await_count == (3 if requires_clarification else 2)
         if expected is None:
             assert pending_field == field
+    finally:
+        await store.close()
+
+
+async def test_pg_attributed_intention_is_not_observable_situation(session, postgres):
+    from unittest.mock import AsyncMock
+
+    from src.domain.review import DialogueExtraction
+
+    interpretation = "Они специально выставили меня смешным"
+    event = "Они прочитали вслух мою реплику на собрании."
+    session.model.converse = AsyncMock(
+        side_effect=[
+            DialogueExtraction(
+                other_episode=False,
+                values=[quoted_value("С", text)],
+                clarification=None,
+                question=None,
+                question_field="М",
+            )
+            for text in (interpretation, event)
+        ]
+    )
+    store = PostgresStore(postgres, 60, 1000)
+    await store.open()
+    session.store = store
+    session.restart()
+    session.diary.story_review = session.diary.prompt_dialogue = True
+    try:
+        await session.say(f"Начать запись. Ситуация: {interpretation}.")
+        await session.press("К итогу")
+        assert "Сохранить" not in session.chat.latest()[3]
+        await session.press("Вернуться к диалогу")
+        await session.say(event)
+        await session.press("К итогу")
+        await session.press("Сохранить")
+        async with store.transaction(session.subject(1)) as tx:
+            cursor = await tx.connection.execute("SELECT fields FROM cbt.card")
+            assert await cursor.fetchall() == [({"С": [event]},)]
     finally:
         await store.close()
 

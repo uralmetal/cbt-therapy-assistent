@@ -841,7 +841,7 @@ class Diary:
                 clarification
                 and clarification.field in missing
                 and (
-                    clarification.reason in {"author", "scope"}
+                    clarification.reason in {"author", "scope", "interpretation"}
                     or current.clarification_attempted == clarification.field
                 )
             ):

@@ -440,6 +440,71 @@ async def test_repeated_excerpt_prefers_its_explicit_section(session):
     session.model.converse.assert_awaited_once()
 
 
+async def test_named_fields_with_inline_headings_open_review_in_one_turn(session):
+    enable_prompt(session)
+    values = [
+        ("С", "На набережной погасили фонари"),
+        ("М", "Здесь больше нельзя оставаться"),
+        ("Э", "глубокое удовлетворение"),
+        ("Р", "Подняла воротник"),
+    ]
+    session.model.converse = AsyncMock(return_value=turn(values))
+    await session.say(
+        "Начать запись. Ситуация: На набережной погасили фонари "
+        "Мысль: Здесь больше нельзя оставаться Эмоции: глубокое удовлетворение "
+        "Реакция: Подняла воротник"
+    )
+    assert session.state().draft.fields == {field: [value] for field, value in values}
+    assert "Сохранить" in session.chat.latest()[3]
+    assert not session.cards()
+    session.model.converse.assert_awaited_once()
+
+
+async def test_user_marked_multiple_reactions_keep_the_short_path(session):
+    enable_prompt(session)
+    values = [
+        ("С", "Трамвай остановился."),
+        ("М", "Придётся пройтись."),
+        ("Э", "Досада."),
+        ("Р", "Поднял воротник"),
+        ("Р", "Размял пальцы"),
+    ]
+    session.model.converse = AsyncMock(return_value=turn(values))
+    await session.say(
+        "Начать запись. С: Трамвай остановился. М: Придётся пройтись. "
+        "Э: Досада. Р: Поднял воротник; Размял пальцы"
+    )
+    assert session.state().draft.fields["Р"] == ["Поднял воротник", "Размял пальцы"]
+    assert "Сохранить" in session.chat.latest()[3]
+    session.model.converse.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("field", "source", "quote"),
+    [
+        ("М", "Связь снова оборвётся.", "Связь снова оборвётся."),
+        ("М", "Я бы не стал этого делать.", "Я бы не стал этого делать."),
+        ("Э", "Я испытала удовлетворение.", "удовлетворение"),
+        ("Р", "Подняла воротник.", "Подняла воротник."),
+        ("Р", "Мне свело челюсть.", "Мне свело челюсть."),
+    ],
+)
+async def test_clear_direct_answer_moves_to_the_next_field(session, field, source, quote):
+    enable_prompt(session)
+    session.model.converse = AsyncMock(
+        side_effect=[
+            turn([("С", SITUATION)], field=field),
+            turn([(field, quote, source)], field="М" if field != "М" else "Э"),
+        ]
+    )
+    await session.say(f"Начать запись. {SITUATION}")
+    await session.say(source)
+    assert session.state().draft.fields == {"С": [SITUATION], field: [quote]}
+    assert session.state().draft.dialogue_field != field
+    assert "Подтвердить" not in session.chat.latest()[3]
+    assert session.model.converse.await_count == 2
+
+
 @pytest.mark.parametrize(
     ("field", "source", "quote", "context"),
     [
@@ -448,6 +513,12 @@ async def test_repeated_excerpt_prefers_its_explicit_section(session):
         ("Р", "Пассажир сел на скамейку.", "Пассажир сел на скамейку.", None),
         ("Р", "Р: Пассажир сообщил, что сел.", "Пассажир сообщил, что сел.", None),
         ("Р", "Я встал, сосед сел на скамейку.", "Я встал, сосед сел на скамейку.", None),
+        ("Р", "Захлопну форточку.", "Захлопну форточку.", None),
+        ("Р", "Павел закрыл окно.", "Павел закрыл окно.", None),
+        ("Р", "Захлопни форточку.", "Захлопни форточку.", None),
+        ("Р", "Я собирался захлопнуть форточку.", "Я собирался захлопнуть форточку.", None),
+        ("Р", "Павлу свело челюсть.", "Павлу свело челюсть.", None),
+        ("Р", "Я захлопнул форточку?", "Я захлопнул форточку", None),
         ("М", "Я ничего не подумал.", "Я ничего не подумал.", None),
         ("М", "М: Пассажир признался, что опоздает.", "Пассажир признался, что опоздает.", None),
         ("С", "Он не сказал, что поезд ушёл.", "поезд ушёл", None),

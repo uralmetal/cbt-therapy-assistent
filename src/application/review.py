@@ -1,4 +1,7 @@
 import re
+from functools import cache
+
+from pymorphy3 import MorphAnalyzer
 
 from src.domain.dialogue import FIELDS, QUESTIONS, Draft, Span, clearly_ambiguous
 from src.domain.review import Clarification, QuotedValue
@@ -24,12 +27,36 @@ _OWN_EXPERIENCE = re.compile(
     r"(?:я|мне|меня|у меня|мною)\b",
     re.IGNORECASE,
 )
-# A general past-tense suffix is not enough to distinguish a predicate from a name.
-_IMPLICIT_ACTION = re.compile(
-    r"^(?:не\s+)?(?:(?:сел|встал|сжал|разжал|проверил|посмотрел|замолчал|"
-    r"заплакал|выдохнул|вздохнул|ответил|вытер|почувствовал|испытал|"
-    r"покраснел|замер|пош[её]л|уш[её]л)[аио]?|[а-яё]{2,}л(?:ся|ась|ись|ось))\b",
+_WORD = re.compile(r"[а-яё]+(?:-[а-яё]+)*", re.IGNORECASE)
+_NON_ACTUAL = re.compile(r"\b(?:бы|б|если|представим|допустим|гипотетически)\b", re.IGNORECASE)
+_INFERRED_EVENT = re.compile(
+    r"\b(?:специально|нарочно|намеренно|назло|хотел[аи]?|проигнорировал[аи]?|"
+    r"унизил[аи]?|манипулировал[аи]?|подставил[аи]?)\b",
     re.IGNORECASE,
+)
+_INTENTION_VERBS = frozenset(
+    {"желать", "мочь", "намереваться", "планировать", "собираться", "хотеть"}
+)
+_BODY_PARTS = frozenset(
+    {
+        "грудь",
+        "горло",
+        "голова",
+        "живот",
+        "кисть",
+        "колено",
+        "ладонь",
+        "лицо",
+        "нога",
+        "палец",
+        "плечо",
+        "пульс",
+        "рука",
+        "сердце",
+        "спина",
+        "шея",
+        "челюсть",
+    }
 )
 _SECTION = re.compile(
     r"(?<!\w)(?:(?P<s>с(?=\s*:)|(?:у меня произошла следующая )?ситуация|"
@@ -99,17 +126,19 @@ _DIRECT_THOUGHT = re.compile(
 )
 _THOUGHT_INTRO = r"я\s+подумал[аи]?|мне\s+(?:показалось|пришло в голову)"
 _THOUGHT_ATTRIBUTION = r"моя мысль|мои мысли|подумал[аи]? я|я подумал[аи]?"
+_THOUGHT_STANCE = re.compile(
+    r"^(?:(?:я\s+)?(?:думаю|решил[аи]?|не уверен[а]?|сомневаюсь)|"
+    r"мне (?:кажется|показалось))\b",
+    re.IGNORECASE,
+)
 _MISSING_THOUGHT = re.compile(
     r"^(?:я\s+)?(?:ничего\s+не\s+(?:думал|подумал|вспомнил)[аи]?|"
     r"не\s+(?:думал|подумал)[аи]?\b|(?:мыслей|мысли)\s+не\s+было\b)",
     re.IGNORECASE,
 )
-_BODY_REACTION = re.compile(
-    r"^(?:(?:задрожали|дрожали|сжались)\s+(?:руки|колени|пальцы)|"
-    r"(?:сердце|пульс)\s+(?:забилось|участил[ао]?сь|колотилось))\b",
-    re.IGNORECASE,
+_COMPLEX_DIRECT_SCOPE = re.compile(
+    r"[;\n—–]|(?<!\d):|:(?!\d)|\b(?:будто|дескать|якобы)\b", re.IGNORECASE
 )
-_COMPLEX_DIRECT_SCOPE = re.compile(r"[;:\n—–]|\b(?:будто|дескать|якобы)\b", re.IGNORECASE)
 _DEPENDENT_STATEMENT = re.compile(r"\S,?\s+(?:что|как)\s+", re.IGNORECASE)
 _REACTION_BOUNDARIES = re.compile(r"[,!?\.]")
 _THOUGHT_REITERATION = re.compile(
@@ -147,14 +176,60 @@ def emotion_values(text, *, named_only=False):
         return parts
     if named_only or not parts:
         return []
-    # Rare emotion names returned by the model are allowed as concise fragments.
-    if all(
-        not _GENERIC_FEELING.fullmatch(part)
-        and bool(re.fullmatch(r"[а-яё-]+", part, re.IGNORECASE))
-        for part in parts
-    ):
+    if all(_is_emotion_value(part) or _abstract_noun_phrase(part) for part in parts):
         return parts
     return []
+
+
+@cache
+def _morphology():
+    return MorphAnalyzer(lang="ru")
+
+
+def _abstract_noun_phrase(text):
+    words = text.split()
+    if not 0 < len(words) <= 4 or any(not _WORD.fullmatch(word) for word in words):
+        return False
+    morph = _morphology()
+    *modifiers, head = [morph.parse(word.casefold())[0] for word in words]
+    return (
+        head.tag.POS == "NOUN"
+        and head.tag.animacy == "inan"
+        and head.normal_form.endswith(("ость", "ение", "ание", "ство", "ция", "ия", "ье"))
+        and all(part.tag.POS in {"ADJF", "ADVB"} for part in modifiers)
+    )
+
+
+def _actual_reaction(text):
+    own_subject = _OWN_EXPERIENCE.match(text)
+    body = text[own_subject.end() :] if own_subject else text
+    morph = _morphology()
+    body_subject = False
+    for word in _WORD.findall(body.casefold()):
+        parsed = morph.parse(word)[0]
+        part = parsed.tag
+        if part.POS == "VERB":
+            return bool(
+                morph.word_is_known(word)
+                and parsed.normal_form not in _INTENTION_VERBS
+                and part.mood == "indc"
+                and (
+                    part.tense == "past"
+                    or part.tense == "pres"
+                    and (body_subject or part.person == "1per")
+                )
+            )
+        if part.POS == "NPRO":
+            return False
+        if part.POS == "NOUN" and part.animacy == "anim":
+            return False
+        if part.POS == "NOUN" and part.case == "nomn":
+            if parsed.normal_form not in _BODY_PARTS:
+                return False
+            body_subject = True
+        elif part.POS == "NOUN" and parsed.normal_form in _BODY_PARTS:
+            body_subject = True
+    return body_subject
 
 
 def _is_emotion_value(text):
@@ -255,19 +330,33 @@ def _section_for(start, end, sections):
 
 def _sections(source):
     quoted = [match.span() for match in _QUOTATION.finditer(source)]
+    headings = [
+        match
+        for match in _SECTION.finditer(source)
+        if not any(start <= match.start() < end for start, end in quoted)
+    ]
+    complete_form = (
+        len(headings) == len(FIELDS)
+        and {match.lastgroup for match in headings} == _SECTION_FIELDS.keys()
+        and not source[: headings[0].start()].strip()
+    )
     sections = []
-    for match in _SECTION.finditer(source):
-        if any(start <= match.start() < end for start, end in quoted):
-            continue
+    for match in headings:
         prefix = source[: match.start()]
+        separate_slot = not re.search(r"(?:[:—–]|\b(?:что|будто))\s*$", prefix, re.IGNORECASE)
         if (
             not prefix.strip()
             or re.search(r"[.!?;\n]\s*$", prefix)
             or (
-                sections
-                and _INLINE_LABEL.fullmatch(match.group().strip())
-                and _INLINE_LABEL.fullmatch(sections[-1].group().strip())
-                and not re.search(r"(?:[:—–]|\b(?:что|будто))\s*$", prefix, re.IGNORECASE)
+                separate_slot
+                and (
+                    complete_form
+                    or (
+                        sections
+                        and _INLINE_LABEL.fullmatch(match.group().strip())
+                        and _INLINE_LABEL.fullmatch(sections[-1].group().strip())
+                    )
+                )
             )
             or (
                 sections
@@ -283,38 +372,45 @@ def _source_scope(source, start, sections):
     scope_start = 0
     for section in sections:
         if section.start() > start:
-            return source[scope_start : section.start()]
+            return source[scope_start : section.start()], scope_start
         scope_start = section.end()
-    return source[scope_start:]
+    return source[scope_start:], scope_start
 
 
 def _direct_emotions(scope):
     scope = scope.strip(" .!?\r\n\t")
+    if _NON_ACTUAL.search(scope):
+        return []
     if report := _DIRECT_EMOTION_ANSWER.fullmatch(scope):
         scope = report["value"]
     # This is a whole answer or one explicitly delimited slot, not a quoted substring.
     if any(mark in scope for mark in '\n:«»„“”"—–'):
         return []
-    return emotion_values(scope, named_only=True)
+    return emotion_values(scope)
 
 
 def _allows_value(source, span, sections):
-    scope = _source_scope(source, span.start, sections).strip()
+    original_scope, scope_start = _source_scope(source, span.start, sections)
+    scope = original_scope.strip()
     whole_scope = span.quote.strip(" .!?\t\r\n") == scope.strip(" .!?\t\r\n")
     if span.field == "Э":
+        if scope.endswith("?"):
+            return False
         names = emotion_values(span.quote)
         return bool(names) and all(name in _direct_emotions(scope) for name in names)
     if span.field == "С":
-        values = [match.group().strip() for match in re.finditer(r"[^.!?\n]+", scope)]
-        return (
-            (whole_scope or span.quote.strip(" .!?\r\n\t") in values)
-            and not re.match(r"\s*(?:если бы|представим|допустим)\b", span.quote, re.IGNORECASE)
-            and not any(
-                match.start() <= span.start < match.end() for match in _QUOTATION.finditer(source)
-            )
-        )
+        return _allows_situation(source, span, original_scope, scope_start, whole_scope)
     if span.field == "М":
         return _allows_thought(source, span, sections, scope, whole_scope)
+    declared = _section_for(span.start, span.end, sections) == "Р"
+    value = span.quote.strip(" .!?")
+    if scope.endswith("?") or _NON_ACTUAL.search(scope):
+        return False
+    if declared and not whole_scope and not _QUOTATION.search(scope):
+        entries = [part.strip() for part in re.split(r"[.;!?\n]+", scope)]
+        if value in entries:
+            scope = value
+            whole_scope = True
     if (
         _COMPLEX_DIRECT_SCOPE.search(scope)
         or _DEPENDENT_STATEMENT.search(scope)
@@ -324,16 +420,33 @@ def _allows_value(source, span, sections):
     ):
         return False
     if whole_scope:
-        return bool(
-            _OWN_EXPERIENCE.match(scope)
-            or _IMPLICIT_ACTION.match(scope)
-            or _BODY_REACTION.match(scope)
-            or _ADDRESSED_IMPERATIVE.match(scope)
-        )
+        return bool(_actual_reaction(scope) or (declared and _ADDRESSED_IMPERATIVE.match(scope)))
     return bool(
-        re.fullmatch(
-            r"я\s+" + re.escape(span.quote.strip(" .!?")), scope.strip(" .!?"), re.IGNORECASE
-        )
+        _actual_reaction(scope)
+        and re.fullmatch(r"я\s+" + re.escape(value), scope.strip(" .!?"), re.IGNORECASE)
+    )
+
+
+def _allows_situation(source, span, scope, scope_start, whole_scope):
+    if any(match.start() <= span.start < match.end() for match in _QUOTATION.finditer(source)):
+        return False
+    statement = scope.rstrip()
+    if not whole_scope:
+        value = span.quote.strip(" .!?\r\n\t")
+        for match in re.finditer(r"\S[^.!?\n]*[.!?]?", scope):
+            clause = match.group().strip(" .!?")
+            if scope_start + match.start() == span.start and (
+                clause == value or clause.startswith(value + ",")
+            ):
+                statement = match.group().rstrip()
+                break
+        else:
+            return False
+    outside_quotes = _QUOTATION.sub("", statement)
+    return not (
+        statement.endswith("?")
+        or _NON_ACTUAL.search(outside_quotes)
+        or _INFERRED_EVENT.search(outside_quotes)
     )
 
 
@@ -355,18 +468,17 @@ def _allows_thought(source, span, sections, scope, whole_scope):
             _DIRECT_THOUGHT.match(value)
             and _THOUGHT_REITERATION.sub("", scope).strip(" .!?") == value
         )
-    if (
-        _COMPLEX_DIRECT_SCOPE.search(scope)
-        or _DEPENDENT_STATEMENT.search(scope)
-        or _QUOTATION.search(scope)
-    ):
+    declared = _section_for(span.start, span.end, sections) == "М"
+    if declared and _QUOTATION.fullmatch(scope.strip(" .!?")):
+        return value.strip('«»„“”"') == scope.strip(' .!?«»„“”"')
+    if _COMPLEX_DIRECT_SCOPE.search(scope) or _QUOTATION.search(scope):
         return False
     if whole_scope:
-        return bool(
-            _section_for(span.start, span.end, sections) == "М" or _DIRECT_THOUGHT.match(value)
-        )
+        return not _DEPENDENT_STATEMENT.search(scope) or bool(_THOUGHT_STANCE.match(scope))
     return any(
-        _DIRECT_THOUGHT.match(sentence)
+        (declared or _DIRECT_THOUGHT.match(sentence))
+        and not _MISSING_THOUGHT.match(sentence)
+        and (not _DEPENDENT_STATEMENT.search(sentence) or _THOUGHT_STANCE.match(sentence))
         and (
             sentence == value
             or (_THOUGHT_QUALIFIER.search(source[: span.start]) and sentence.endswith(value))
@@ -376,7 +488,7 @@ def _allows_thought(source, span, sections, scope, whole_scope):
 
 
 def _emotion_in_thought_slot(source, span, sections):
-    scope = _source_scope(source, span.start, sections)
+    scope, _ = _source_scope(source, span.start, sections)
     return (
         _section_for(span.start, span.end, sections) == "М"
         and not _COMPLEX_DIRECT_SCOPE.search(scope.strip())
@@ -531,7 +643,10 @@ def apply_story(draft, source, result, field, *, edit):
     ):
         question = None
     if question is None and rejected and rejected not in updated.fields:
-        question = Clarification(field=rejected, reason="scope")
+        reason = "scope"
+        if rejected == "С" and _INFERRED_EVENT.search(_QUOTATION.sub("", source)):
+            reason = "interpretation"
+        question = Clarification(field=rejected, reason=reason)
     if question is None and field is not None and field not in values:
         question = Clarification(field=field, reason="missing")
     if question is None and field is None and updated.next_field:
