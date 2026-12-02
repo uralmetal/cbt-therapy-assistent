@@ -2,15 +2,15 @@
 
 ## Матрица исправленной версии
 
-SHA кода и стенда, логи и статус повторного независимого ревью фиксируются в [Review Remediation Report](review-remediation.md#версии-и-выкладка). L — локальный тест с подменой поставщиков, P — реальный локальный PostgreSQL, R — Render с реальными Gemini и Supabase и тестовым транспортом Telegram, U — живой клиент Telegram. В колонке стенда указаны сценарий и уровень доказательства. Закрытие строки U требует результатов живого клиента на исправленной версии. Отдельная выкладка production ещё не выполнялась.
+SHA кода и стенда, логи и статус повторного независимого ревью фиксируются в [Review Remediation Report · цикл 2](re-review-remediation.md#deployment-summary). L — локальный тест с подменой поставщиков, P — реальный локальный PostgreSQL, R — Render с реальными Gemini и Supabase и тестовым транспортом Telegram, U — живой клиент Telegram. В колонке стенда указаны сценарий и уровень доказательства. Закрытие строки U требует результатов живого клиента на исправленной версии. Отдельная выкладка production ещё не выполнялась.
 
 | AC | Обязательный вариант | Проверка разработчика | Стенд и ручное подтверждение |
 | --- | --- | --- | --- |
 | 01 | Личный допущенный, группа и посторонний | L `test_webhook_auth_scope_registration_and_ack` | R регистрация webhook. U доступ допущенного аккаунта открыт |
 | 02 | Старт кнопкой, текстом и восстановление | L `test_returning_user_can_resume_draft_and_open_help_from_menu`, P `test_prompt_dialogue_and_editor_survive_new_postgres_pool` | R `resumed` с новым экземпляром Diary. U01, U14 открыты |
 | 03 | Свободный порядок и уточнение мысли | L `test_prompt_selects_next_question_and_resumes_after_restart`, `test_unextracted_thought_is_confirmed_before_changing_field` | R `ordinary`. U02 открыт |
-| 04 | Одна реплика после кнопки первого старта | L `test_onboarding_short_path_fills_same_first_episode` и `test_multiline_explicit_start_opens_complete_review_in_one_turn` | R `onboarding`. U01 → U03 открыт |
-| 05 | Своя мысль, чужая речь, метка реакции | P `test_pg_saved_experience_requires_ownership_and_consistent_label`, L `test_reply_to_situation_keeps_unmarked_emotions_outside_card` | U05–U06 открыты |
+| 04 | Одна реплика после кнопки первого старта | L `test_onboarding_short_path_fills_same_first_episode` и `test_multiline_explicit_start_opens_complete_review_in_one_turn`. RV-011 `test_repeated_excerpt_prefers_its_explicit_section` | R `onboarding`. U01 → U03 открыт |
+| 05 | Своя мысль, чужая речь, метка реакции | P `test_pg_saved_experience_requires_ownership_and_consistent_label`, включая неизвестного автора, вводное слово, вложенное чужое переживание, продолжение с прежним субъектом и явное первое лицо. L `test_reply_to_situation_keeps_unmarked_emotions_outside_card` | U05–U06 открыты |
 | 06 | Частичный итог, пустая С, возврат | L `test_partial_review_preserves_pending_quote_confirmation`, P `test_prompt_dialogue_and_editor_survive_new_postgres_pool` | R `resumed`. U07 открыт |
 | 07 | Редактор, подписанные данные, устаревшие токены | L `test_authenticated_editor_updates_one_draft_without_model_calls` | R `editor` через серверный обработчик. U08 для Mini App открыт |
 | 08 | Видимы поля и пропуски | L `test_prompt_selects_next_question_and_resumes_after_restart`, `test_authenticated_editor_updates_one_draft_without_model_calls` | U03 и U07 открыты |
@@ -24,7 +24,7 @@ SHA кода и стенда, логи и статус повторного не
 | 16 | Недоступность, квота, отказ допуска и дубли | L `test_unavailable_safety_skips_input_and_allows_next_answer`, `test_safety_quota_skips_input_and_keeps_draft`, `test_unapproved_text_never_reaches_provider` | Сбой и квота контролируемые L |
 | 17 | Сверка неопределённого Save и чужая попытка | L `test_save_uncertain_reconciles_original_attempt`, `test_old_status_button_cannot_reconcile_new_episode`. P `test_pg_status_can_reconcile_only_expired_matching_save` | Контролируемые порядки commit и сверки P |
 | 18 | Доставка, дубликат, недоступная БД | L `test_webhook_auth_scope_registration_and_ack`, `test_display_delivery_failure_and_user_isolation`; P `test_pg_delayed_delivery_leaves_subject_unlocked_and_cannot_rebind` | R HTTP и webhook. Падение транспорта L/P |
-| 19 | Проверяемый явный старт, согласие и отказ | L `test_unverified_router_start_requires_confirmation`, `test_router_accepts_natural_intent_but_asks_for_situation`, P `test_story_proposal_survives_postgres_restart` | Ручной вариант предложения U03 открыт |
+| 19 | Проверяемый явный старт, согласие и отказ | L `test_unverified_router_start_requires_confirmation`, `test_router_accepts_natural_intent_but_asks_for_situation`, RV-012 `test_explicit_request_to_write_in_own_smer_diary_does_not_need_confirmation`. P `test_story_proposal_survives_postgres_restart` | Ручной вариант предложения U03 открыт |
 | 20 | Гонки, дубли, старые кнопки | P `test_pg_status_can_reconcile_only_expired_matching_save`, `test_pg_delayed_delivery_leaves_subject_unlocked_and_cannot_rebind`, `test_pg_migration_concurrency_restart_and_scoping` | R `editor` и `save`. Гонки P |
 | 21 | Перезапуск окна диалога и повтор ввода | P `test_prompt_dialogue_and_editor_survive_new_postgres_pool`, `test_pg_gemini_timeout_keeps_input_until_explicit_retry_after_restart` | R `resumed` и новый процесс `Prompt release restart`. Повторный пул P |
 | 22 | Изоляция двух субъектов | P `test_pg_migration_concurrency_restart_and_scoping` | R `isolation` с виртуальными субъектами. Два живых аккаунта текущего SHA открыты |
@@ -35,7 +35,7 @@ SHA кода и стенда, логи и статус повторного не
 | 28 | Стенд ревью и отдельный production | Конфигурация веток и Blueprint, метаданные Render | Ревью в реестре. Production smoke открыт |
 | 29 | Stateless Render | P новый пул и состояние после перезапуска, R запуск без диска | R `resumed` и `/healthz` |
 | 30 | Внешнее состояние и точные миграции | P `test_release_schema_check_distinguishes_compatible_schema_and_digest` | R `Release schema digests` |
-| 31 | Отрицательные ответы модели | L `test_model_question_cannot_claim_save`, `test_invalid_or_unknown_safety_verdict`; P тест авторства | Невалидные ответы L/P |
+| 31 | Отрицательные ответы модели | L `test_model_question_cannot_claim_save`, `test_invalid_or_unknown_safety_verdict`; P `test_pg_saved_experience_requires_ownership_and_consistent_label` с неверно присвоенным фрагментом Э. L `test_repeated_excerpt_prefers_its_explicit_section` | Невалидные ответы L/P |
 | 32 | Webhook и проверка редактора | L `test_webhook_auth_scope_registration_and_ack`, `test_authenticated_editor_updates_one_draft_without_model_calls` | R Bot API и HTTP. U08 открыт |
 | 33 | Реальный Gemini в обеих ветках | L `test_gemini_uses_separate_prompts_and_minimal_data`, P `test_pg_safety_warning_keeps_review_and_allows_confirmed_save` | R `ordinary` и `safety` |
 | 34 | Контекст, удаление пропущенного входа | P `test_pg_safety_warning_keeps_review_and_allows_confirmed_save`, L `test_unavailable_safety_skips_input_and_allows_next_answer` | R `safety` и `save` |
